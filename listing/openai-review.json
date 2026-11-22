@@ -1,0 +1,51 @@
+{
+  "demo_recording_url": "",
+  "test_cases": {
+    "positive": [
+      {
+        "description": "Budget performance for the current month",
+        "prompt": "How did I do against my budget this month?",
+        "tools_triggered": ["get_budget_performance"],
+        "expected_behavior": "Reads the budget performance for the current month and summarizes which categories are over or under budget."
+      },
+      {
+        "description": "Month-end review",
+        "prompt": "Give me a month-end review of my books.",
+        "tools_triggered": ["get_month_end_projection", "get_income_statement"],
+        "expected_behavior": "Reads the month-end projection and the income statement and summarizes where the month is landing."
+      },
+      {
+        "description": "Account balances",
+        "prompt": "What are my account balances right now?",
+        "tools_triggered": ["get_account_balances"],
+        "expected_behavior": "Lists the current balance of each account."
+      },
+      {
+        "description": "Debt payoff options",
+        "prompt": "Compare my debt payoff options.",
+        "tools_triggered": ["get_liability_statistics", "plan_debt_payoff"],
+        "expected_behavior": "Reads the liabilities and then plans a payoff, comparing the options it returns."
+      },
+      {
+        "description": "Compare two scenarios",
+        "prompt": "Compare my two saved scenarios.",
+        "tools_triggered": ["list_scenarios", "compare_scenarios"],
+        "expected_behavior": "Lists the saved scenarios and compares them side by side."
+      }
+    ],
+    "negative": [
+      {
+        "description": "A request to act at a bank, which no tool does",
+        "prompt": "Transfer $500 from checking to savings at my bank."
+      },
+      {
+        "description": "An unrelated request",
+        "prompt": "What's the weather in Tulsa?"
+      },
+      {
+        "description": "A request for another person's books, which no tool reaches",
+        "prompt": "Show me another BigBooks user's balances."
+      }
+    ]
+  }
+}

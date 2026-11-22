@@ -1,0 +1,14 @@
+{
+  "name": "bigbooks",
+  "owner": {
+    "name": "BigBooks"
+  },
+  "description": "Your books, budgets and plans",
+  "plugins": [
+    {
+      "name": "bigbooks",
+      "source": "./",
+      "description": "Your books, budgets and plans"
+    }
+  ]
+}

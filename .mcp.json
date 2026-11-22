@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "bigbooks": { "type": "http", "url": "https://api.bigbooks.app/v1/mcp/message" }
+  }
+}

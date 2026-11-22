@@ -1,0 +1,51 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install jq and zip
+        run: sudo apt-get update && sudo apt-get install -y jq zip
+      - name: Offline tests
+        run: tests/run.sh
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Claude Code (v2.1.281 or later)
+        run: npm install -g @anthropic-ai/claude-code
+      - name: Show the Claude Code version
+        run: claude --version
+      - name: Validate the plugin
+        run: claude plugin validate --strict .
+      - name: Build the ChatGPT ZIP (demo URL not required yet)
+        if: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+        run: scripts/build.sh --allow-missing-demo
+
+  release:
+    if: ${{ startsWith(github.ref, 'refs/tags/v') }}
+    needs: check
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install jq and zip
+        run: sudo apt-get update && sudo apt-get install -y jq zip
+      - name: Build (strict)
+        run: scripts/build.sh
+      - name: Attach the ZIP to a GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" --title "$TAG" --notes "ChatGPT directory upload for $TAG." "dist/bigbooks-openai-${TAG#v}.zip"

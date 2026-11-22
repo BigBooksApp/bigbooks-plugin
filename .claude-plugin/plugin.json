@@ -1,0 +1,16 @@
+{
+  "name": "bigbooks",
+  "displayName": "BigBooks",
+  "version": "1.0.0",
+  "description": "Your books, budgets and plans",
+  "author": { "name": "BigBooks", "url": "https://www.bigbooks.app" },
+  "homepage": "https://www.bigbooks.app",
+  "repository": "https://github.com/BigBooksApp/bigbooks-plugin",
+  "license": "MIT",
+  "keywords": ["bookkeeping", "personal-finance", "budgeting", "accounting"],
+  "icon": "./assets/icon.png",
+  "documentationUrl": "https://github.com/BigBooksApp/bigbooks-plugin#readme",
+  "supportUrl": "https://www.bigbooks.app/support",
+  "privacyPolicyUrl": "https://www.bigbooks.app/privacy",
+  "termsOfServiceUrl": "https://www.bigbooks.app/terms"
+}

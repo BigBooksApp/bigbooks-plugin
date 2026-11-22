@@ -1,0 +1,35 @@
+{
+  "slug": "bigbooks",
+  "displayName": "BigBooks",
+  "developerName": "BigBooks",
+  "shortDescription": "Your books, budgets and plans",
+  "tagline": "Ask about your accounts, spending, budgets and financial plans, and keep your books up to date.",
+  "longDescription": "BigBooks keeps your accounts, transactions, budgets and financial plans in one set of books, and this plugin lets you work with them in conversation.\n\nAsk how you are doing against your budget, see what is still pending, review a month before you close it, spot journals that look unusual, and check which bills are coming up. Compare debt payoff options, run a scenario and see the cash forecast it produces. If you manage books for more than one person or household, you choose whose books you are working on, and you are told which ones are active.\n\nYou can also keep your books up to date: look up an account, record or correct a transaction, and review the result before you rely on it.\n\nBigBooks records and plans; it never touches your money. You need a BigBooks account to use it; you sign in once when you add it.",
+  "categories": [
+    "Finance",
+    "Productivity"
+  ],
+  "openaiCategory": "Finance",
+  "capabilities": [
+    "Check balances across your accounts",
+    "Review spending against your budget",
+    "Run a month-end review of your books",
+    "Find unusual or pending transactions",
+    "See upcoming bills",
+    "Compare debt payoff options",
+    "Run and compare financial scenarios",
+    "Forecast cash flow"
+  ],
+  "defaultPrompts": [
+    "How did I do against my budget this month?",
+    "Give me a month-end review of my books.",
+    "Compare my debt payoff options."
+  ],
+  "websiteUrl": "https://www.bigbooks.app",
+  "supportUrl": "https://www.bigbooks.app/support",
+  "privacyPolicyUrl": "https://www.bigbooks.app/privacy",
+  "termsOfServiceUrl": "https://www.bigbooks.app/terms",
+  "documentationUrl": "https://github.com/BigBooksApp/bigbooks-plugin#readme",
+  "supportEmail": "bigbooks@bigbooks.app",
+  "brandColor": "#6624E1"
+}

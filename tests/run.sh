@@ -1,0 +1,1169 @@
+#!/usr/bin/env bash
+# Acceptance tests for the BigBooks plugin package (spec: "AI directory listing", issue #409), AC-1 to AC-38,
+# plus a few A8-* checks of build.sh rules the spec's rule table defines but no AC exercises.
+#
+#   tests/run.sh                  run every test
+#   tests/run.sh AC-10 AC-31      run only the named tests
+#
+# Offline: nothing here contacts a host other than 127.0.0.1 (tests/stub_server.py). Needs bash 3.2+, jq,
+# zip/unzip, git, curl (for check-server.sh), shasum or sha256sum, and python3 (stdlib only).
+#
+# Each test prints "ok <id> <title>" or "not ok <id> <title>" with "#" detail lines; the run exits 1 when
+# any test failed, 2 when a tool the tests need is missing.
+#
+# "A pristine copy" (spec, Acceptance criteria) is a temporary git repository holding the plugin checkout's
+# tracked files plus its untracked, non-ignored ones (so work not yet committed is tested too; on a clean
+# checkout, as in CI, that is exactly the committed tree), committed once on branch main.
+
+set -u
+
+REPO=$(cd "$(dirname "$0")/.." && pwd -P)
+TESTS_DIR="$REPO/tests"
+TMPROOT=$(mktemp -d "${TMPDIR:-/tmp}/bigbooks-plugin-tests.XXXXXX")
+TMPROOT=$(cd "$TMPROOT" && pwd -P)
+
+PROD_MCP_URL="https://api.bigbooks.app/v1/mcp/message"
+STAGING_MCP_URL="https://staging.bigbooks.app/api/v1/mcp/message"
+ICON_SHA256="82c452e9b27819afad8636f579a802941b17e93adcc33f7d197463462769cf73"
+STUB_SESSION_ID="stub-session-5d1c"
+# Split so this file never contains the literal strings AC-8 scans every tracked file for.
+PEM_MARKER='-----BEG''IN'
+JWT_BEARER='Bearer e''y'
+
+REFERENCED_TOOLS="compare_scenarios
+find_unusual_journals
+get_account_balances
+get_acting_party
+get_balance_sheet
+get_budget_performance
+get_cash_forecast
+get_income_statement
+get_liability_statistics
+get_month_end_projection
+get_party_members
+get_pending_entries
+get_upcoming_bills
+list_scenarios
+plan_debt_payoff
+run_scenario
+search_accounts
+search_journals
+set_acting_party"
+
+# Files every build test needs in its pristine copy.
+BUILD_INPUTS=".claude-plugin/plugin.json .claude-plugin/marketplace.json .mcp.json listing/listing.json
+listing/openai-review.json listing/tools-referenced.txt listing/forbidden-terms.txt skills/bigbooks/SKILL.md
+assets/icon.png scripts/build.sh"
+
+for tool in jq zip unzip git python3 curl; do
+    command -v "$tool" >/dev/null 2>&1 || { echo "tests/run.sh: $tool not found" >&2; exit 2; }
+done
+
+cleanup() { rm -rf "$TMPROOT"; }
+trap cleanup EXIT
+trap 'exit 130' INT TERM
+
+# ---- assertion plumbing (each test runs in its own subshell with its own $T) ------------------------------
+
+FAILS=0
+fail() { echo "# $*"; FAILS=$((FAILS + 1)); }
+
+sha256() {
+    if command -v shasum >/dev/null 2>&1; then shasum -a 256 "$1" | cut -d' ' -f1; else sha256sum "$1" | cut -d' ' -f1; fi
+}
+
+# chars N: a string of N "a" characters (N code points).
+chars() { printf "%$1s" '' | tr ' ' a; }
+
+# has_line FILE PREFIX [SUBSTRING...]: true when a line starts with PREFIX and contains every SUBSTRING.
+has_line() {
+    local file=$1 prefix=$2 line s ok
+    shift 2
+    [ -f "$file" ] || return 1
+    while IFS= read -r line || [ -n "$line" ]; do
+        case "$line" in "$prefix"*) ;; *) continue ;; esac
+        ok=1
+        for s in "$@"; do case "$line" in *"$s"*) ;; *) ok=0 ;; esac; done
+        [ "$ok" = 1 ] && return 0
+    done <"$file"
+    return 1
+}
+
+count_prefix() { grep -c "^$2" "$1" 2>/dev/null || true; }
+
+snippet() { [ -f "$1" ] && head -c 600 "$1" | tr '\n' '|'; }
+
+# jqe FILE FILTER [JQ ARGS...]: edit a JSON file in place.
+jqe() {
+    local f=$1 flt=$2
+    shift 2
+    if jq "$@" "$flt" "$f" >"$f.tmp" 2>"$T/jq.err"; then
+        mv "$f.tmp" "$f"
+    else
+        rm -f "$f.tmp"
+        fail "setup: jq edit of ${f#$T/} failed: $(snippet "$T/jq.err")"
+        return 1
+    fi
+}
+
+# jtrue FILE FILTER [JQ ARGS...]: true when the filter yields true.
+jtrue() {
+    local f=$1 flt=$2
+    shift 2
+    [ "$(jq "$@" "$flt" "$f" 2>/dev/null)" = "true" ]
+}
+
+# expect_json FILE LABEL FILTER [JQ ARGS...]
+expect_json() {
+    local f=$1 label=$2 flt=$3
+    shift 3
+    jtrue "$f" "$flt" "$@" || fail "$label (jq: $flt; got: $(jq -c "$@" "${flt%%==*}" "$f" 2>&1 | head -c 300))"
+}
+
+require_files() {
+    local d=$1 f missing=""
+    shift
+    for f in $*; do [ -e "$d/$f" ] || missing="$missing $f"; done
+    if [ -n "$missing" ]; then
+        fail "not implemented yet, missing:$missing"
+        return 1
+    fi
+}
+
+# make_copy NAME: a pristine copy at $T/NAME (sets COPY).
+make_copy() {
+    local d="$T/$1" f
+    mkdir -p "$d"
+    (cd "$REPO" && git ls-files -co --exclude-standard -z) >"$T/.files-$1"
+    while IFS= read -r -d '' f; do
+        [ -f "$REPO/$f" ] || continue
+        mkdir -p "$d/$(dirname "$f")"
+        cp -p "$REPO/$f" "$d/$f"
+    done <"$T/.files-$1"
+    (
+        cd "$d" &&
+            git init -q -b main &&
+            git config user.name "Plugin Tests" &&
+            git config user.email "tests@example.invalid" &&
+            git config commit.gpgsign false &&
+            git config tag.gpgSign false &&
+            git add -A &&
+            git commit -q -m pristine
+    ) >"$T/.git-$1.log" 2>&1 || fail "setup: could not commit the pristine copy: $(snippet "$T/.git-$1.log")"
+    COPY="$d"
+}
+
+# fresh NAME: a pristine copy that has every build input (sets COPY; false when the plugin is not there yet).
+fresh() {
+    make_copy "$1"
+    require_files "$COPY" "$BUILD_INPUTS"
+}
+
+# build DIR [ARGS...]: run DIR/scripts/build.sh from a directory outside the copy.
+build() {
+    local d=$1
+    shift
+    BUILD_DIR=$d
+    BUILD_OUT="$d.build.out"
+    BUILD_ERR="$d.build.err"
+    (cd "$T" && "$d/scripts/build.sh" "$@") >"$BUILD_OUT" 2>"$BUILD_ERR"
+    BUILD_RC=$?
+}
+
+# The checkout's own version: the first release is 1.0.0, later commits and releases move it.
+VERSION=$(jq -r '.version // empty' "$REPO/.claude-plugin/plugin.json" 2>/dev/null)
+
+zip_of() { echo "$1/dist/bigbooks-openai-$2.zip"; }
+
+# blank_demo DIR: the copy's demo_recording_url emptied (the state before the owner records the video).
+blank_demo() { jqe "$1/listing/openai-review.json" '.demo_recording_url = ""'; }
+
+expect_no_zip() {
+    local z
+    for z in "$1"/dist/*.zip; do
+        [ -e "$z" ] && fail "$2: expected no ZIP in dist/, found ${z#$1/}"
+    done
+}
+
+expect_build_ok() {
+    [ "$BUILD_RC" = 0 ] || fail "$1: expected exit 0, got $BUILD_RC (stderr: $(snippet "$BUILD_ERR"))"
+}
+
+# expect_build_error LABEL RULE [SUBSTRING...]: exit 1, an "ERROR RULE:" line naming each substring, no ZIP.
+expect_build_error() {
+    local label=$1 rule=$2
+    shift 2
+    [ "$BUILD_RC" = 1 ] || fail "$label: expected exit 1, got $BUILD_RC"
+    has_line "$BUILD_ERR" "ERROR $rule:" "$@" ||
+        fail "$label: no stderr line starting 'ERROR $rule:' containing [$*] (stderr: $(snippet "$BUILD_ERR"))"
+    expect_no_zip "$BUILD_DIR" "$label"
+}
+
+# set_short DIR TEXT: shortDescription and the manifests' description, kept in sync.
+set_short() {
+    jqe "$1/listing/listing.json" '.shortDescription = $s' --arg s "$2"
+    jqe "$1/.claude-plugin/plugin.json" '.description = $s' --arg s "$2"
+    jqe "$1/.claude-plugin/marketplace.json" '.plugins[0].description = $s' --arg s "$2"
+}
+
+# ---- stub server and check-server.sh -----------------------------------------------------------------
+
+STUB_PID=""
+STUB_N=0
+
+start_stub() {
+    STUB_N=$((STUB_N + 1))
+    STUB_DIR="$T/stub$STUB_N"
+    mkdir -p "$STUB_DIR"
+    STUB_LOG="$STUB_DIR/requests.jsonl"
+    python3 "$TESTS_DIR/stub_server.py" --mode "$1" --port-file "$STUB_DIR/port" --log "$STUB_LOG" \
+        >"$STUB_DIR/stub.out" 2>&1 &
+    STUB_PID=$!
+    local i=0
+    while [ ! -s "$STUB_DIR/port" ] && [ $i -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+    STUB_PORT=$(cat "$STUB_DIR/port" 2>/dev/null)
+    if [ -z "$STUB_PORT" ]; then
+        fail "setup: stub did not start: $(snippet "$STUB_DIR/stub.out")"
+        return 1
+    fi
+    STUB_BASE="http://127.0.0.1:$STUB_PORT"
+    STUB_URL="$STUB_BASE/v1/mcp/message"
+}
+
+stop_stub() {
+    if [ -n "$STUB_PID" ]; then
+        kill "$STUB_PID" 2>/dev/null
+        wait "$STUB_PID" 2>/dev/null
+        STUB_PID=""
+    fi
+}
+
+stub_requests() { if [ -s "$STUB_LOG" ]; then wc -l <"$STUB_LOG" | tr -d ' '; else echo 0; fi; }
+
+# with_timeout SECONDS CMD...: run CMD, killing it after SECONDS (macOS has no timeout(1)).
+with_timeout() {
+    local secs=$1 pid w rc
+    shift
+    "$@" &
+    pid=$!
+    (sleep "$secs" && kill -9 "$pid") >/dev/null 2>&1 &
+    w=$!
+    wait "$pid"
+    rc=$?
+    kill "$w" 2>/dev/null
+    wait "$w" 2>/dev/null
+    return $rc
+}
+
+# check_server ARGS...: run the repo's scripts/check-server.sh. Any non-loopback plain-http request is sent
+# to the stub as a proxy, so it is recorded (and never leaves the machine).
+check_server() {
+    CHECK_OUT="$T/check.out"
+    CHECK_ERR="$T/check.err"
+    local start proxy="http://127.0.0.1:${STUB_PORT:-9}"
+    start=$(date +%s)
+    http_proxy=$proxy HTTP_PROXY=$proxy https_proxy=$proxy HTTPS_PROXY=$proxy no_proxy=127.0.0.1,localhost \
+        NO_PROXY=127.0.0.1,localhost with_timeout 60 "$REPO/scripts/check-server.sh" "$@" >"$CHECK_OUT" 2>"$CHECK_ERR"
+    CHECK_RC=$?
+    CHECK_SECS=$(($(date +%s) - start))
+}
+
+check_name() {
+    case "$1" in
+    C1) echo unauthenticated-401 ;; C2) echo resource-metadata-header ;; C3) echo resource-matches ;;
+    C4) echo authorization-servers ;; C5) echo scopes-supported ;; C6) echo as-metadata ;;
+    C7) echo as-pkce-s256 ;; C8) echo as-public-clients ;; C9) echo as-cimd ;; C10) echo as-iss-parameter ;;
+    C11) echo as-no-mtls-binding ;; C12) echo openai-challenge ;; C13) echo tools-referenced ;;
+    esac
+}
+
+status_lines_for() { grep -E "^(PASS|FAIL|SKIP) $1( |:|\$)" "$CHECK_OUT" 2>/dev/null; }
+
+# expect_status ID STATUS [SUBSTRING]: exactly one line for ID, of the given status, naming the check.
+expect_status() {
+    local id=$1 want=$2 lines n name
+    lines=$(status_lines_for "$id")
+    n=$(printf '%s' "$lines" | grep -c . || true)
+    if [ "$n" != 1 ]; then
+        fail "expected one status line for $id, found $n (stdout: $(snippet "$CHECK_OUT") stderr: $(snippet "$CHECK_ERR"))"
+        return
+    fi
+    name=$(check_name "$id")
+    case "$want" in
+    PASS) [ "$lines" = "PASS $id $name" ] || fail "expected 'PASS $id $name', got: $lines" ;;
+    *) case "$lines" in "$want $id $name: "*) ;; *) fail "expected '$want $id $name: <detail>', got: $lines" ;; esac ;;
+    esac
+    if [ $# -ge 3 ]; then
+        case "$lines" in *"$3"*) ;; *) fail "expected the $id line to contain '$3', got: $lines" ;; esac
+    fi
+}
+
+expect_check_rc() {
+    [ "$CHECK_RC" = "$1" ] || fail "$2: expected exit $1, got $CHECK_RC (stdout: $(snippet "$CHECK_OUT") stderr: $(snippet "$CHECK_ERR"))"
+}
+
+last_check_line() { tail -n 1 "$CHECK_OUT" 2>/dev/null; }
+
+expect_last_line() {
+    [ "$(last_check_line)" = "$1" ] || fail "$2: expected last line '$1', got '$(last_check_line)'"
+}
+
+expect_last_line_ends() {
+    case "$(last_check_line)" in *"$1") ;; *) fail "$2: expected last line ending '$1', got '$(last_check_line)'" ;; esac
+}
+
+expect_no_token_printed() {
+    if grep -q "tok-123" "$CHECK_OUT" "$CHECK_ERR" 2>/dev/null; then fail "$1: the token appears in the script's output"; fi
+}
+
+need_check_server() {
+    [ -x "$REPO/scripts/check-server.sh" ] || { fail "not implemented yet, missing: scripts/check-server.sh (executable)"; return 1; }
+}
+
+# ---- AC-1 to AC-9: static content --------------------------------------------------------------------
+
+ac_1() {
+    local f="$REPO/.claude-plugin/plugin.json"
+    require_files "$REPO" .claude-plugin/plugin.json || return
+    jq -e . "$f" >/dev/null 2>&1 || { fail "plugin.json does not parse"; return; }
+    expect_json "$f" "name" '.name == "bigbooks"'
+    expect_json "$f" "displayName" '.displayName == "BigBooks"'
+    expect_json "$f" "version is MAJOR.MINOR.PATCH" '(.version | type) == "string" and (.version | test("^[0-9]+\\.[0-9]+\\.[0-9]+$"))'
+    expect_json "$f" "icon" '.icon == "./assets/icon.png"'
+    expect_json "$f" "privacyPolicyUrl" '.privacyPolicyUrl == "https://www.bigbooks.app/privacy"'
+    expect_json "$f" "termsOfServiceUrl" '.termsOfServiceUrl == "https://www.bigbooks.app/terms"'
+    expect_json "$f" "supportUrl" '.supportUrl == "https://www.bigbooks.app/support"'
+    expect_json "$f" "repository" '.repository == "https://github.com/BigBooksApp/bigbooks-plugin"'
+}
+
+ac_2() {
+    local f="$REPO/.claude-plugin/marketplace.json" k
+    require_files "$REPO" .claude-plugin/marketplace.json || return
+    jq -e . "$f" >/dev/null 2>&1 || { fail "marketplace.json does not parse"; return; }
+    expect_json "$f" "name" '.name == "bigbooks"'
+    expect_json "$f" "owner.name non-empty" '(.owner.name | type) == "string" and (.owner.name | length) > 0'
+    expect_json "$f" "exactly one plugin entry" '(.plugins | type) == "array" and (.plugins | length) == 1'
+    expect_json "$f" "entry name" '.plugins[0].name == "bigbooks"'
+    expect_json "$f" "entry source" '.plugins[0].source == "./"'
+    for k in version icon documentationUrl supportUrl privacyPolicyUrl termsOfServiceUrl; do
+        jtrue "$f" '.plugins[0] | has($k) | not' --arg k "$k" || fail "the marketplace entry must not have '$k'"
+    done
+}
+
+ac_3() {
+    local f="$REPO/.mcp.json"
+    require_files "$REPO" .mcp.json || return
+    jtrue "$f" '. == {"mcpServers":{"bigbooks":{"type":"http","url":$u}}}' --arg u "$PROD_MCP_URL" ||
+        fail ".mcp.json is $(jq -c . "$f" 2>&1 | head -c 300)"
+}
+
+ac_4() {
+    require_files "$REPO" assets/icon.png || return
+    [ "$(sha256 "$REPO/assets/icon.png")" = "$ICON_SHA256" ] || fail "assets/icon.png SHA-256 is $(sha256 "$REPO/assets/icon.png")"
+}
+
+ac_5() {
+    require_files "$REPO" listing/tools-referenced.txt || return
+    printf '%s\n' "$REFERENCED_TOOLS" >"$T/expected.txt"
+    cmp -s "$T/expected.txt" "$REPO/listing/tools-referenced.txt" ||
+        fail "listing/tools-referenced.txt differs from A.5: $(diff "$T/expected.txt" "$REPO/listing/tools-referenced.txt" | head -c 400 | tr '\n' '|')"
+}
+
+ac_6() {
+    local f="$REPO/skills/bigbooks/SKILL.md" headings expected name
+    require_files "$REPO" skills/bigbooks/SKILL.md || return
+    [ "$(head -n 1 "$f")" = "---" ] || fail "SKILL.md does not start with YAML front matter (---)"
+    sed -n '2,/^---$/p' "$f" | grep -Eq "^name:[[:space:]]*[\"']?bigbooks[\"']?[[:space:]]*$" ||
+        fail "front matter lacks 'name: bigbooks'"
+    headings=$(grep -E '^## ' "$f" | sed -e 's/^## //' -e 's/[[:space:]]*$//')
+    expected="Ground rules
+Month-end review
+Budget check
+Debt payoff
+Compare scenarios
+When a call is refused"
+    [ "$headings" = "$expected" ] || fail "## headings are: $(printf '%s' "$headings" | tr '\n' '|')"
+    for name in get_acting_party set_acting_party get_party_members get_month_end_projection get_budget_performance \
+        plan_debt_payoff compare_scenarios; do
+        grep -qF "\`$name\`" "$f" || fail "SKILL.md lacks \`$name\`"
+    done
+}
+
+# Files in the checkout (tracked plus untracked, non-ignored), one per line.
+repo_files() { (cd "$REPO" && git ls-files -co --exclude-standard); }
+
+shipped_files_present() {
+    local files=$1 f missing=""
+    for f in .claude-plugin/plugin.json listing/listing.json skills/bigbooks/SKILL.md README.md; do
+        printf '%s\n' "$files" | grep -qx "$f" || missing="$missing $f"
+    done
+    [ -z "$missing" ] || { fail "not implemented yet, the checkout lacks:$missing"; return 1; }
+}
+
+ac_7() {
+    local files f
+    files=$(repo_files)
+    shipped_files_present "$files" || return
+    while IFS= read -r f; do
+        case "$f" in listing/forbidden-terms.txt | tests/*) continue ;; esac
+        [ -f "$REPO/$f" ] || continue
+        if grep -Iqi -E 'alias|pseudonym|anonymiz' "$REPO/$f"; then
+            fail "$f contains a forbidden term: $(grep -Ini -E 'alias|pseudonym|anonymiz' "$REPO/$f" | head -n 3 | tr '\n' '|')"
+        fi
+    done <<EOF
+$files
+EOF
+}
+
+ac_8() {
+    local files f
+    files=$(repo_files)
+    shipped_files_present "$files" || return
+    while IFS= read -r f; do
+        [ -f "$REPO/$f" ] || continue
+        grep -Iq -F -e "$PEM_MARKER" -e "$JWT_BEARER" "$REPO/$f" && fail "$f contains a PEM block or a bearer JWT"
+        grep -Iqi -E '"(password|secret)"[[:space:]]*:[[:space:]]*"[^"]' "$REPO/$f" && fail "$f has a password/secret key with a value"
+    done <<EOF
+$files
+EOF
+}
+
+ac_9() {
+    local f="$REPO/listing/listing.json"
+    require_files "$REPO" listing/listing.json || return
+    jq -e . "$f" >/dev/null 2>&1 || { fail "listing.json does not parse"; return; }
+    expect_json "$f" "slug" '.slug == "bigbooks"'
+    expect_json "$f" "displayName" '.displayName == "BigBooks"'
+    expect_json "$f" "shortDescription of 1 to 30 code points" '(.shortDescription | type) == "string" and (.shortDescription | length) <= 30'
+    expect_json "$f" "privacyPolicyUrl" '.privacyPolicyUrl == "https://www.bigbooks.app/privacy"'
+    expect_json "$f" "termsOfServiceUrl" '.termsOfServiceUrl == "https://www.bigbooks.app/terms"'
+    expect_json "$f" "supportUrl" '.supportUrl == "https://www.bigbooks.app/support"'
+    expect_json "$f" "websiteUrl" '.websiteUrl == "https://www.bigbooks.app"'
+    # Not in AC-9's text: the owner's decision at approval (updated 2026-11-22) fixes the support email.
+    expect_json "$f" "supportEmail (Decisions at approval)" '.supportEmail == "bigbooks@bigbooks.app"'
+}
+
+# ---- AC-10 to AC-30: build.sh ------------------------------------------------------------------------
+
+ac_10() {
+    local zip entries
+    fresh p || return
+    blank_demo "$COPY"
+    build "$COPY" --allow-missing-demo
+    expect_build_ok "pristine build"
+    [ "$(tail -n 1 "$BUILD_OUT")" = "BUILT dist/bigbooks-openai-$VERSION.zip" ] ||
+        fail "last stdout line is '$(tail -n 1 "$BUILD_OUT")'"
+    [ "$(count_prefix "$BUILD_ERR" 'WARN REVIEW-DEMO:')" = 1 ] ||
+        fail "expected exactly one 'WARN REVIEW-DEMO:' stderr line (stderr: $(snippet "$BUILD_ERR"))"
+    [ "$(count_prefix "$BUILD_ERR" 'ERROR')" = 0 ] || fail "stderr has ERROR lines: $(snippet "$BUILD_ERR")"
+    zip=$(zip_of "$COPY" "$VERSION")
+    [ -f "$zip" ] || { fail "no $zip"; return; }
+    entries=$(unzip -Z1 "$zip" | LC_ALL=C sort | tr '\n' ' ')
+    [ "$entries" = "assets/icon.png mcp.json plugin.json skills/bigbooks/SKILL.md " ] ||
+        fail "ZIP entries are: $entries"
+}
+
+ac_11() {
+    local zip p="$T/zip-plugin.json" k
+    fresh p || return
+    blank_demo "$COPY"
+    build "$COPY" --allow-missing-demo
+    expect_build_ok "pristine build"
+    zip=$(zip_of "$COPY" "$VERSION")
+    unzip -p "$zip" plugin.json >"$p" 2>/dev/null && jq -e . "$p" >/dev/null 2>&1 || { fail "no parseable plugin.json in the ZIP"; return; }
+    expect_json "$p" '$schema' '."$schema" == "https://agent-plugins.org/schemas/1.0.0/plugin.schema.json"'
+    expect_json "$p" "name" '.name == "bigbooks"'
+    expect_json "$p" "version" '.version == $v' --arg v "$VERSION"
+    expect_json "$p" "interface.displayName" '.extensions["com.openai"].interface.displayName == "BigBooks"'
+    expect_json "$p" "interface.privacyPolicyURL" '.extensions["com.openai"].interface.privacyPolicyURL == "https://www.bigbooks.app/privacy"'
+    expect_json "$p" "interface.logo" '.extensions["com.openai"].interface.logo == "./assets/icon.png"'
+    expect_json "$p" "interface.defaultPrompt equals listing defaultPrompts" \
+        '.extensions["com.openai"].interface.defaultPrompt == $l[0].defaultPrompts' --slurpfile l "$COPY/listing/listing.json"
+    expect_json "$p" "5 positive test cases" '(.extensions["com.openai"].review.test_cases.positive | length) == 5'
+    expect_json "$p" "3 negative test cases" '(.extensions["com.openai"].review.test_cases.negative | length) == 3'
+    jtrue "$p" '.extensions["com.openai"].review | has("demo_recording_url") | not' ||
+        fail "review.demo_recording_url must be omitted when empty under --allow-missing-demo"
+    for k in icon documentationUrl supportUrl privacyPolicyUrl termsOfServiceUrl; do
+        jtrue "$p" 'has($k) | not' --arg k "$k" || fail "the ZIP's plugin.json must not have top-level '$k'"
+    done
+}
+
+ac_12() {
+    local zip
+    fresh p || return
+    build "$COPY" --allow-missing-demo
+    expect_build_ok "pristine build"
+    zip=$(zip_of "$COPY" "$VERSION")
+    unzip -p "$zip" mcp.json >"$T/zip-mcp.json" 2>/dev/null
+    jtrue "$T/zip-mcp.json" '. == {"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"bigbooks":{"type":"streamable-http","url":$u}}}' --arg u "$PROD_MCP_URL" ||
+        fail "the ZIP's mcp.json is $(jq -c . "$T/zip-mcp.json" 2>&1 | head -c 300)"
+    unzip -p "$zip" skills/bigbooks/SKILL.md >"$T/zip-skill.md" 2>/dev/null
+    cmp -s "$T/zip-skill.md" "$COPY/skills/bigbooks/SKILL.md" || fail "the ZIP's SKILL.md differs from the tracked file"
+    unzip -p "$zip" assets/icon.png >"$T/zip-icon.png" 2>/dev/null
+    cmp -s "$T/zip-icon.png" "$COPY/assets/icon.png" || fail "the ZIP's icon.png differs from the tracked file"
+}
+
+ac_13() {
+    local zip e a b
+    fresh p || return
+    build "$COPY" --allow-missing-demo
+    expect_build_ok "first build"
+    zip=$(zip_of "$COPY" "$VERSION")
+    [ -f "$zip" ] || { fail "first build wrote no ZIP"; return; }
+    cp "$zip" "$T/first.zip"
+    sleep 1
+    build "$COPY" --allow-missing-demo
+    expect_build_ok "second build"
+    for e in plugin.json mcp.json skills/bigbooks/SKILL.md assets/icon.png; do
+        unzip -p "$T/first.zip" "$e" >"$T/a" 2>/dev/null
+        unzip -p "$zip" "$e" >"$T/b" 2>/dev/null
+        a=$(sha256 "$T/a")
+        b=$(sha256 "$T/b")
+        [ -s "$T/a" ] && [ "$a" = "$b" ] || fail "$e differs between two builds (or is missing)"
+    done
+}
+
+ac_14() {
+    fresh p || return
+    set_short "$COPY" "$(chars 31)"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "31-char shortDescription" LISTING-LENGTH shortDescription 31 30
+}
+
+ac_15() {
+    fresh p || return
+    set_short "$COPY" "$(chars 30)"
+    build "$COPY" --allow-missing-demo
+    expect_build_ok "30-char shortDescription"
+}
+
+ac_16() {
+    fresh over || return
+    jqe "$COPY/listing/listing.json" '.longDescription = $s' --arg s "$(chars 2001)"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "2001-char longDescription" LISTING-LENGTH longDescription
+    fresh at || return
+    jqe "$COPY/listing/listing.json" '.longDescription = $s' --arg s "$(chars 2000)"
+    build "$COPY" --allow-missing-demo
+    expect_build_ok "2000-char longDescription"
+}
+
+ac_17() {
+    fresh four || return
+    jqe "$COPY/listing/listing.json" '.defaultPrompts = ["Show my balances.", "What did I spend?", "Any bills due?", "How is my budget?"]'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "four defaultPrompts" LISTING-LENGTH defaultPrompts
+    fresh long || return
+    jqe "$COPY/listing/listing.json" '.defaultPrompts = [$s]' --arg s "$(chars 129)"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "a 129-char defaultPrompt" LISTING-LENGTH defaultPrompts
+    fresh none || return
+    jqe "$COPY/listing/listing.json" '.defaultPrompts = []'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "empty defaultPrompts" LISTING-LENGTH defaultPrompts
+}
+
+ac_18() {
+    fresh cats || return
+    jqe "$COPY/listing/listing.json" '.categories = ["Finance", "Productivity", "Business", "Education", "Lifestyle", "Utilities"]'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "six categories" LISTING-LENGTH categories
+    fresh tag || return
+    jqe "$COPY/listing/listing.json" '.tagline = $s' --arg s "$(chars 201)"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "201-char tagline" LISTING-LENGTH tagline
+    fresh name || return
+    jqe "$COPY/listing/listing.json" '.displayName = ""'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "empty displayName" LISTING-LENGTH displayName
+}
+
+ac_19() {
+    fresh p || return
+    jqe "$COPY/listing/listing.json" '.privacyPolicyUrl = "http://www.bigbooks.app/privacy"'
+    jqe "$COPY/.claude-plugin/plugin.json" '.privacyPolicyUrl = "http://www.bigbooks.app/privacy"'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "http privacyPolicyUrl" LISTING-URL privacyPolicyUrl
+}
+
+ac_20() {
+    fresh slug || return
+    jqe "$COPY/listing/listing.json" '.slug = "big-books"'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "slug big-books" LISTING-SLUG
+    fresh notag || return
+    jqe "$COPY/listing/listing.json" 'del(.tagline)'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "tagline deleted" LISTING-REQUIRED tagline
+}
+
+ac_21() {
+    fresh email || return
+    jqe "$COPY/listing/listing.json" '.supportEmail = "support"'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "supportEmail 'support'" LISTING-EMAIL
+    fresh color || return
+    jqe "$COPY/listing/listing.json" '.brandColor = "blue"'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "brandColor 'blue'" LISTING-COLOR
+}
+
+ac_22() {
+    fresh long || return
+    jqe "$COPY/listing/listing.json" '.longDescription += " Also aliases."'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "forbidden term in longDescription" COPY-FORBIDDEN listing/listing.json alias
+    fresh tag || return
+    jqe "$COPY/listing/listing.json" '.tagline = "BigBooks MCP for your books"'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "'MCP' in tagline" COPY-FORBIDDEN mcp
+    fresh skill || return
+    printf '\nTransfer money between accounts\n' >>"$COPY/skills/bigbooks/SKILL.md"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "'Transfer money' in SKILL.md" COPY-FORBIDDEN skills/bigbooks/SKILL.md
+    fresh never || return
+    printf '\nBigBooks never moves money or pays bills.\n' >>"$COPY/skills/bigbooks/SKILL.md"
+    build "$COPY" --allow-missing-demo
+    expect_build_ok "a 'never moves money' line in SKILL.md"
+}
+
+ac_23() {
+    fresh four || return
+    jqe "$COPY/listing/openai-review.json" 'del(.test_cases.positive[0])'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "4 positive cases" REVIEW-COUNT
+    fresh neg || return
+    jqe "$COPY/listing/openai-review.json" '.test_cases.negative += [{"description": "Unrelated request", "prompt": "Write me a poem about the sea."}]'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "4 negative cases" REVIEW-COUNT
+    fresh tools || return
+    jqe "$COPY/listing/openai-review.json" '.test_cases.positive[0].tools_triggered = []'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "empty tools_triggered" REVIEW-FIELDS
+}
+
+ac_24() {
+    local p="$T/zip-plugin.json"
+    fresh strict || return
+    blank_demo "$COPY"
+    build "$COPY"
+    [ "$BUILD_RC" = 1 ] || fail "no flag, empty demo_recording_url: expected exit 1, got $BUILD_RC"
+    has_line "$BUILD_ERR" "ERROR REVIEW-DEMO:" || fail "no 'ERROR REVIEW-DEMO:' line (stderr: $(snippet "$BUILD_ERR"))"
+    expect_no_zip "$COPY" "no flag, empty demo_recording_url"
+    fresh demo || return
+    jqe "$COPY/listing/openai-review.json" '.demo_recording_url = "https://example.com/demo.mp4"'
+    build "$COPY"
+    expect_build_ok "no flag, demo_recording_url set"
+    unzip -p "$(zip_of "$COPY" "$VERSION")" plugin.json >"$p" 2>/dev/null
+    expect_json "$p" "review.demo_recording_url in the ZIP" \
+        '.extensions["com.openai"].review.demo_recording_url == "https://example.com/demo.mp4"'
+}
+
+ac_25() {
+    fresh creds || return
+    jqe "$COPY/listing/openai-review.json" '. + {"test_credentials": {"user": "x"}}'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "test_credentials in openai-review.json" SECRET-KEY test_credentials
+    fresh headers || return
+    jqe "$COPY/.mcp.json" '.mcpServers.bigbooks.headers = {"Authorization": "x"}'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "non-empty headers in .mcp.json" SECRET-KEY
+}
+
+ac_26() {
+    local f
+    fresh skill || return
+    printf '\nUse `get_net_worth` for a total.\n' >>"$COPY/skills/bigbooks/SKILL.md"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "unlisted tool in SKILL.md" TOOLS-REFERENCED get_net_worth
+    fresh review || return
+    jqe "$COPY/listing/openai-review.json" '.test_cases.positive[0].tools_triggered = ["delete_everything"]'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "unlisted tool in tools_triggered" TOOLS-REFERENCED delete_everything
+    fresh unsorted || return
+    f="$COPY/listing/tools-referenced.txt"
+    { sed -n 2p "$f"; sed -n 1p "$f"; sed 1,2d "$f"; } >"$f.tmp" && mv "$f.tmp" "$f"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "unsorted tools-referenced.txt" TOOLS-REFERENCED
+}
+
+ac_27() {
+    fresh version || return
+    jqe "$COPY/.claude-plugin/plugin.json" '.version = "1.0"'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "version 1.0" MANIFEST-VERSION
+    fresh desc || return
+    jqe "$COPY/.claude-plugin/plugin.json" '.description = "Something else entirely"'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "manifest description out of sync" MANIFEST-SYNC
+    fresh name || return
+    jqe "$COPY/.claude-plugin/marketplace.json" '.plugins[0].name = "big-books"'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "marketplace entry name big-books" MANIFEST-NAME
+}
+
+ac_28() {
+    fresh p || return
+    jqe "$COPY/.mcp.json" '.mcpServers.bigbooks.url = $u' --arg u "$STAGING_MCP_URL"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "staging URL in .mcp.json" MCP-URL
+}
+
+ac_29() {
+    fresh small || return
+    python3 "$TESTS_DIR/fixtures/make_png.py" 32 32 "$COPY/assets/icon.png"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "32x32 icon" ICON
+    fresh oblong || return
+    python3 "$TESTS_DIR/fixtures/make_png.py" 512 256 "$COPY/assets/icon.png"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "512x256 icon" ICON
+    fresh text || return
+    printf 'not a png\n' >"$COPY/assets/icon.png"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "text file as icon" ICON
+}
+
+ac_30() {
+    fresh p || return
+    jqe "$COPY/listing/listing.json" '.slug = "x" | .brandColor = "blue"'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "slug x" LISTING-SLUG
+    expect_build_error "brandColor blue" LISTING-COLOR
+}
+
+# ---- A8-*: build.sh rules of the spec's table that no AC exercises -----------------------------------
+
+a8_json() {
+    fresh p || return
+    printf '{\n' >>"$COPY/listing/listing.json"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "listing.json does not parse" JSON
+}
+
+a8_skill_frontmatter() {
+    fresh p || return
+    sed 's/^name:[[:space:]]*bigbooks[[:space:]]*$/name: other/' "$COPY/skills/bigbooks/SKILL.md" >"$T/skill" &&
+        mv "$T/skill" "$COPY/skills/bigbooks/SKILL.md"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "front matter name: other" SKILL-FRONTMATTER
+}
+
+a8_skill_sections() {
+    fresh p || return
+    grep -v '^## Budget check' "$COPY/skills/bigbooks/SKILL.md" >"$T/skill" && mv "$T/skill" "$COPY/skills/bigbooks/SKILL.md"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "'## Budget check' removed" SKILL-SECTIONS
+}
+
+a8_skill_yaml() {
+    fresh p || return
+    sed 's/^description: "\(.*\)"$/description: \1/' "$COPY/skills/bigbooks/SKILL.md" >"$T/skill" &&
+        mv "$T/skill" "$COPY/skills/bigbooks/SKILL.md"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "unquoted description containing ': '" SKILL-FRONTMATTER
+}
+
+a8_terms_missing() {
+    fresh p || return
+    rm "$COPY/listing/forbidden-terms.txt"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "forbidden-terms.txt missing" COPY-FORBIDDEN forbidden-terms.txt
+}
+
+a8_capabilities() {
+    fresh p || return
+    jqe "$COPY/listing/listing.json" '.capabilities = [range(21) | "Capability \(.)"]'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "21 capabilities" LISTING-LENGTH capabilities
+}
+
+a8_stale_zip() {
+    fresh p || return
+    build "$COPY" --allow-missing-demo
+    expect_build_ok "pristine build"
+    [ -f "$(zip_of "$COPY" "$VERSION")" ] || { fail "pristine build wrote no ZIP"; return; }
+    jqe "$COPY/listing/listing.json" '.brandColor = "blue"'
+    build "$COPY" --allow-missing-demo
+    expect_build_error "a failing build after a good one deletes that version's ZIP" LISTING-COLOR
+}
+
+# ---- AC-31 to AC-35: check-server.sh against the stub ------------------------------------------------
+
+ac_31() {
+    local id ids
+    need_check_server || return
+    start_stub "" || return
+    check_server "$STUB_URL"
+    expect_check_rc 0 "default stub"
+    for id in C1 C2 C3 C4 C5 C6 C7 C8 C9 C10 C11; do expect_status "$id" PASS; done
+    expect_status C12 SKIP
+    expect_status C13 SKIP
+    ids=$(grep -oE '^(PASS|FAIL|SKIP) C[0-9]+' "$CHECK_OUT" | cut -d' ' -f2 | tr '\n' ' ')
+    [ "$ids" = "C1 C2 C3 C4 C5 C6 C7 C8 C9 C10 C11 C12 C13 " ] || fail "check lines are not in id order: $ids"
+    expect_last_line "11 passed, 0 failed, 2 skipped" "default stub"
+}
+
+# ac32_case LABEL MODE "PASS ids" "FAIL ids" "FAIL-depends ids"
+ac32_case() {
+    local label=$1 mode=$2 id
+    start_stub "$mode" || return
+    check_server "$STUB_URL"
+    expect_check_rc 1 "($label) $mode"
+    for id in $3; do expect_status "$id" PASS; done
+    for id in $4; do expect_status "$id" FAIL; done
+    for id in $5; do expect_status "$id" FAIL "depends on"; done
+    expect_status C12 SKIP
+    expect_status C13 SKIP
+    expect_last_line_ends "failed, 2 skipped" "($label) $mode"
+    stop_stub
+}
+
+ac_32() {
+    need_check_server || return
+    ac32_case a post-200 "" "C1" "C2 C3 C4 C5 C6 C7 C8 C9 C10 C11"
+    ac32_case b no-www-auth "C1" "C2" "C3 C4 C5 C6 C7 C8 C9 C10 C11"
+    ac32_case c resource-no-path "C1 C2 C4 C5 C6 C7 C8 C9 C10 C11" "C3" ""
+    ac32_case d as-empty "C1 C2 C3 C5" "C4" "C6 C7 C8 C9 C10 C11"
+    ac32_case e no-scopes "C1 C2 C3 C4 C6 C7 C8 C9 C10 C11" "C5" ""
+    ac32_case f pkce-plain "C1 C2 C3 C4 C5 C6 C8 C9 C10 C11" "C7" ""
+    ac32_case g secret-basic "C1 C2 C3 C4 C5 C6 C7 C9 C10 C11" "C8" ""
+    ac32_case h no-cimd "C1 C2 C3 C4 C5 C6 C7 C8 C10 C11" "C9" ""
+    ac32_case i iss-false "C1 C2 C3 C4 C5 C6 C7 C8 C9 C11" "C10" ""
+    ac32_case j mtls-true "C1 C2 C3 C4 C5 C6 C7 C8 C9 C10" "C11" ""
+    # (k) names only FAIL C6; whether C7 to C11 then pass or depend on C6 is not stated, so they are not asserted.
+    ac32_case k issuer-mismatch "C1 C2 C3 C4 C5" "C6" ""
+}
+
+ac_33() {
+    need_check_server || return
+    start_stub challenge-200 || return
+    check_server "$STUB_URL" --expect-openai-challenge
+    expect_check_rc 0 "challenge 200 abc123"
+    expect_status C12 PASS
+    expect_last_line "12 passed, 0 failed, 1 skipped" "challenge 200 abc123"
+    stop_stub
+
+    start_stub "" || return
+    check_server "$STUB_URL" --expect-openai-challenge
+    expect_check_rc 1 "challenge 404"
+    expect_status C12 FAIL
+    stop_stub
+
+    start_stub challenge-empty || return
+    check_server "$STUB_URL" --expect-openai-challenge
+    expect_check_rc 1 "challenge 200 empty body"
+    expect_status C12 FAIL
+    stop_stub
+
+    start_stub challenge-200 || return
+    check_server "$STUB_BASE/api/v1/mcp/message" --expect-openai-challenge
+    jtrue "$STUB_LOG" '[.[] | select(.method == "GET" and .path == "/api/.well-known/oauth-protected-resource/v1/mcp/message")] | length > 0' --slurp ||
+        fail "prefixed: the resource document was not fetched from the resource_metadata URL"
+    jtrue "$STUB_LOG" '[.[] | select(.method == "GET" and .path == "/api/.well-known/openai-apps-challenge")] | length > 0' --slurp ||
+        fail "prefixed: no GET /api/.well-known/openai-apps-challenge recorded (paths: $(jq -r .path "$STUB_LOG" 2>/dev/null | tr '\n' ' '))"
+    expect_status C12 PASS
+    stop_stub
+}
+
+ac_34() {
+    local tokens="$T/token"
+    need_check_server || return
+    printf 'tok-123\n' >"$tokens"
+
+    start_stub "" || return
+    check_server "$STUB_URL" --token-file "$tokens"
+    expect_check_rc 0 "two pages"
+    expect_status C13 PASS
+    expect_last_line "12 passed, 0 failed, 1 skipped" "two pages"
+    jtrue "$STUB_LOG" '[.[] | select(.method == "POST" and (.body | fromjson? | .method) == "initialize" and .headers.authorization == "Bearer tok-123")] | length > 0' --slurp ||
+        fail "two pages: no initialize carrying 'Authorization: Bearer tok-123'"
+    jtrue "$STUB_LOG" '[.[] | select(.method == "POST" and (.body | fromjson? | .method) == "tools/list" and .headers["mcp-session-id"] == $s)] | length > 0' --slurp --arg s "$STUB_SESSION_ID" ||
+        fail "two pages: no tools/list carrying the issued Mcp-Session-Id"
+    jtrue "$STUB_LOG" '[.[] | select(.method == "POST" and (.body | fromjson? | .params.cursor) == "page-2")] | length > 0' --slurp ||
+        fail "two pages: nextCursor was not followed"
+    expect_no_token_printed "two pages"
+    stop_stub
+
+    start_stub tools-missing || return
+    check_server "$STUB_URL" --token-file "$tokens"
+    expect_check_rc 1 "plan_debt_payoff missing"
+    expect_status C13 FAIL plan_debt_payoff
+    expect_no_token_printed "plan_debt_payoff missing"
+    stop_stub
+
+    start_stub tools-sse || return
+    check_server "$STUB_URL" --token-file "$tokens"
+    expect_status C13 PASS
+    expect_no_token_printed "SSE tools/list"
+    stop_stub
+}
+
+ac_35() {
+    local args label
+    need_check_server || return
+    start_stub "" || return
+    for label in none ftp bogus token-file plain-http; do
+        case "$label" in
+        none) check_server ;;
+        ftp) check_server "ftp://x/y" ;;
+        bogus) check_server "$STUB_URL" --bogus ;;
+        token-file) check_server "$STUB_URL" --token-file /nonexistent ;;
+        plain-http) check_server "http://example.com/v1/mcp/message" ;;
+        esac
+        expect_check_rc 2 "usage error ($label)"
+        [ "$(stub_requests)" = 0 ] || fail "usage error ($label): the stub recorded $(stub_requests) request(s)"
+    done
+    stop_stub
+
+    start_stub hang || return
+    check_server "$STUB_URL"
+    expect_check_rc 1 "a server that never answers"
+    expect_status C1 FAIL
+    [ "$CHECK_SECS" -le 25 ] || fail "a server that never answers: the script took ${CHECK_SECS}s (limit 25s)"
+    stop_stub
+}
+
+# ---- AC-36, AC-37: local-marketplace.sh and release.sh -----------------------------------------------
+
+ac_36() {
+    local out="$T/out" busy="$T/busy" before after
+    fresh p || return
+    require_files "$COPY" scripts/local-marketplace.sh || return
+    mkdir -p "$out"
+    (cd "$T" && "$COPY/scripts/local-marketplace.sh" "$STAGING_MCP_URL" "$out") >"$T/lm.out" 2>"$T/lm.err"
+    [ $? = 0 ] || fail "empty out-dir: expected exit 0 (stderr: $(snippet "$T/lm.err"))"
+    jtrue "$out/.mcp.json" '.mcpServers.bigbooks.url == $u' --arg u "$STAGING_MCP_URL" || fail ".mcp.json URL is not the staging URL"
+    jtrue "$out/.mcp.json" '. == ($t[0] | .mcpServers.bigbooks.url = $u)' --slurpfile t "$COPY/.mcp.json" --arg u "$STAGING_MCP_URL" ||
+        fail ".mcp.json differs from the tracked one beyond its URL"
+    jtrue "$out/.claude-plugin/marketplace.json" '.name == "bigbooks-local"' || fail "marketplace name is not bigbooks-local"
+    jtrue "$out/.claude-plugin/marketplace.json" 'del(.name) == ($t[0] | del(.name))' --slurpfile t "$COPY/.claude-plugin/marketplace.json" ||
+        fail "marketplace.json differs from the tracked one beyond its name"
+    jtrue "$out/.claude-plugin/plugin.json" '. == $t[0]' --slurpfile t "$COPY/.claude-plugin/plugin.json" ||
+        fail "plugin.json differs from the tracked one"
+    cmp -s "$out/skills/bigbooks/SKILL.md" "$COPY/skills/bigbooks/SKILL.md" || fail "SKILL.md is not byte-identical"
+    cmp -s "$out/assets/icon.png" "$COPY/assets/icon.png" || fail "icon.png is not byte-identical"
+    grep -qF "claude plugin marketplace add" "$T/lm.out" || fail "stdout lacks 'claude plugin marketplace add <out-dir>'"
+    grep -qF "claude plugin install bigbooks@bigbooks-local" "$T/lm.out" || fail "stdout lacks 'claude plugin install bigbooks@bigbooks-local'"
+    [ -z "$(git -C "$COPY" status --porcelain)" ] || fail "the repo is dirty afterwards: $(git -C "$COPY" status --porcelain | tr '\n' '|')"
+
+    mkdir -p "$busy"
+    printf 'keep me\n' >"$busy/keep.txt"
+    before=$(cd "$busy" && ls -A && cat keep.txt)
+    (cd "$T" && "$COPY/scripts/local-marketplace.sh" "$STAGING_MCP_URL" "$busy") >"$T/lm2.out" 2>"$T/lm2.err"
+    [ $? = 2 ] || fail "non-empty out-dir: expected exit 2"
+    after=$(cd "$busy" && ls -A && cat keep.txt)
+    [ "$before" = "$after" ] || fail "non-empty out-dir was changed"
+}
+
+# release_repo NAME VERSION DEMO_URL: a pristine copy at VERSION with DEMO_URL committed, pushed to a bare
+# origin (sets RR and ORIGIN).
+release_repo() {
+    fresh "$1" || return 1
+    require_files "$COPY" scripts/release.sh || return 1
+    RR=$COPY
+    ORIGIN="$T/$1.origin.git"
+    jqe "$RR/listing/openai-review.json" '.demo_recording_url = $u' --arg u "$3" || return 1
+    jtrue "$RR/.claude-plugin/plugin.json" '.version == $v' --arg v "$2" || jqe "$RR/.claude-plugin/plugin.json" '.version = $v' --arg v "$2" || return 1
+    (
+        cd "$RR" && git commit -q -am "fixture: version $2, demo $3" --allow-empty &&
+            git init -q --bare "$ORIGIN" && git remote add origin "$ORIGIN" && git push -q origin main
+    ) >"$T/$1.setup.log" 2>&1 || { fail "setup: $(snippet "$T/$1.setup.log")"; return 1; }
+}
+
+release() { (cd "$RR" && "$RR/scripts/release.sh" "$@") >"$T/release.out" 2>"$T/release.err"; RELEASE_RC=$?; }
+
+version_of() { jq -r .version "$RR/.claude-plugin/plugin.json" 2>/dev/null; }
+
+# expect_unchanged LABEL HEAD: no new commit, no tag, version 1.0.0, plugin.json as committed.
+expect_unchanged() {
+    [ "$(git -C "$RR" rev-parse HEAD)" = "$2" ] || fail "$1: a commit was made"
+    [ -z "$(git -C "$RR" tag -l)" ] || fail "$1: a tag was made: $(git -C "$RR" tag -l | tr '\n' ' ')"
+    [ "$(version_of)" = "1.0.0" ] || fail "$1: plugin.json version is $(version_of)"
+    git -C "$RR" diff --quiet -- .claude-plugin/plugin.json || fail "$1: plugin.json was left modified"
+}
+
+ac_37() {
+    local head origin_head v
+    release_repo bump 1.0.0 "https://example.com/demo.mp4" || return
+    head=$(git -C "$RR" rev-parse HEAD)
+    release 1.0.1
+    [ "$RELEASE_RC" = 0 ] || fail "release.sh 1.0.1: expected exit 0, got $RELEASE_RC (stderr: $(snippet "$T/release.err"))"
+    [ "$(version_of)" = "1.0.1" ] || fail "release.sh 1.0.1: plugin.json version is $(version_of)"
+    [ "$(git -C "$RR" log -1 --format=%s)" = "Release 1.0.1" ] || fail "HEAD subject is '$(git -C "$RR" log -1 --format=%s)'"
+    [ "$(git -C "$RR" rev-parse -q --verify 'v1.0.1^{commit}')" = "$(git -C "$RR" rev-parse HEAD)" ] || fail "tag v1.0.1 missing or not at HEAD"
+    [ "$(git -C "$RR" cat-file -t v1.0.1 2>/dev/null)" = "tag" ] || fail "v1.0.1 is not an annotated tag"
+    [ "$(git -C "$RR" rev-parse HEAD~1 2>/dev/null)" = "$head" ] || fail "the release is not one commit on top of the previous HEAD"
+    grep -qF "Not pushed. Run: git push origin main v1.0.1" "$T/release.out" || fail "stdout lacks the not-pushed hint: $(snippet "$T/release.out")"
+    [ "$(git --git-dir="$ORIGIN" rev-parse main)" = "$head" ] || fail "origin main moved without --push"
+    [ -z "$(git --git-dir="$ORIGIN" tag -l)" ] || fail "origin got a tag without --push"
+
+    release_repo refuse 1.0.0 "https://example.com/demo.mp4" || return
+    head=$(git -C "$RR" rev-parse HEAD)
+    for v in 1.0.0 0.9.9 1.1; do
+        release "$v"
+        [ "$RELEASE_RC" = 2 ] || fail "release.sh $v: expected exit 2, got $RELEASE_RC"
+        expect_unchanged "release.sh $v" "$head"
+    done
+    printf '\n' >>"$RR/skills/bigbooks/SKILL.md"
+    release 1.0.1
+    [ "$RELEASE_RC" = 2 ] || fail "uncommitted change: expected exit 2, got $RELEASE_RC"
+    expect_unchanged "uncommitted change" "$head"
+    git -C "$RR" checkout -q -- .
+    git -C "$RR" checkout -q -b not-main
+    release 1.0.1
+    [ "$RELEASE_RC" = 2 ] || fail "branch not main (A.11): expected exit 2, got $RELEASE_RC"
+    expect_unchanged "branch not main" "$head"
+    git -C "$RR" checkout -q main
+
+    release_repo nodemo 1.0.0 "" || return
+    head=$(git -C "$RR" rev-parse HEAD)
+    release 1.0.1
+    [ "$RELEASE_RC" = 1 ] || fail "empty demo_recording_url: expected exit 1, got $RELEASE_RC"
+    expect_unchanged "empty demo_recording_url" "$head"
+
+    release_repo numeric 1.0.9 "https://example.com/demo.mp4" || return
+    release 1.0.10
+    [ "$RELEASE_RC" = 0 ] || fail "release.sh 1.0.10 from 1.0.9: expected exit 0, got $RELEASE_RC (stderr: $(snippet "$T/release.err"))"
+    [ "$(version_of)" = "1.0.10" ] || fail "release.sh 1.0.10: plugin.json version is $(version_of)"
+
+    release_repo push 1.0.0 "https://example.com/demo.mp4" || return
+    release 1.0.1 --push
+    [ "$RELEASE_RC" = 0 ] || fail "release.sh 1.0.1 --push: expected exit 0, got $RELEASE_RC (stderr: $(snippet "$T/release.err"))"
+    origin_head=$(git --git-dir="$ORIGIN" rev-parse main 2>/dev/null)
+    [ "$origin_head" = "$(git -C "$RR" rev-parse HEAD)" ] || fail "--push: origin main is not the release commit"
+    [ -n "$(git --git-dir="$ORIGIN" rev-parse -q --verify refs/tags/v1.0.1)" ] || fail "--push: origin lacks tag v1.0.1"
+}
+
+# ---- AC-38: workflows (static) ---------------------------------------------------------------------
+
+YAML_CHECK='
+import sys
+path = sys.argv[1]
+text = open(path).read()
+try:
+    import yaml
+except ImportError:
+    yaml = None
+if yaml is not None:
+    doc = yaml.safe_load(text)
+    ok = isinstance(doc, dict) and "jobs" in doc and ("on" in doc or True in doc)
+    sys.exit(0 if ok else 1)
+# No YAML parser in the standard library: a structural sanity check instead.
+if "\t" in text:
+    sys.exit("tab character")
+top = [l.split(":", 1)[0].strip("\"'"'"'") for l in text.splitlines() if l and not l[0].isspace() and not l.startswith("#") and ":" in l]
+if "on" not in top or "jobs" not in top:
+    sys.exit("missing a top-level on: or jobs: key (found %s)" % top)
+'
+
+ac_38() {
+    local ci="$REPO/.github/workflows/ci.yml" contract="$REPO/.github/workflows/contract.yml" f s ref
+    require_files "$REPO" .github/workflows/ci.yml .github/workflows/contract.yml || return
+    for f in "$ci" "$contract"; do
+        python3 -c "$YAML_CHECK" "$f" >"$T/yaml.err" 2>&1 || fail "${f#$REPO/} does not parse: $(snippet "$T/yaml.err")"
+    done
+    for s in pull_request "push:" "main" "v*" "tests/run.sh" "claude plugin validate --strict ." "scripts/build.sh" \
+        "scripts/build.sh --allow-missing-demo" "@anthropic-ai/claude-code" "contents: read" "contents: write"; do
+        grep -qF -- "$s" "$ci" || fail "ci.yml lacks '$s'"
+    done
+    for s in "schedule:" "workflow_dispatch" "scripts/check-server.sh" "$PROD_MCP_URL" "$STAGING_MCP_URL" \
+        "17 11 * * *" "EXPECT_OPENAI_CHALLENGE" "--expect-openai-challenge"; do
+        grep -qF -- "$s" "$contract" || fail "contract.yml lacks '$s'"
+    done
+    for f in "$ci" "$contract"; do
+        for s in $(grep -oE 'secrets\.[A-Za-z0-9_]+' "$f" | sort -u); do
+            [ "$s" = "secrets.GITHUB_TOKEN" ] || fail "${f#$REPO/} references $s"
+        done
+        grep -E '^[[:space:]]*(-[[:space:]]+)?uses:' "$f" | sed -E 's/^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*//; s/[[:space:]]+#.*$//; s/["'"'"']//g; s/[[:space:]]*$//' >"$T/uses"
+        while IFS= read -r ref; do
+            case "$ref" in
+            actions/*) ;;
+            *@*) printf '%s' "${ref##*@}" | grep -Eq '^[0-9a-f]{40}$' || fail "${f#$REPO/}: '$ref' is not pinned to a commit SHA" ;;
+            *) fail "${f#$REPO/}: '$ref' is not pinned to a commit SHA" ;;
+            esac
+        done <"$T/uses"
+    done
+}
+
+# ---- runner ------------------------------------------------------------------------------------------
+
+SELECTED=" $* "
+TOTAL=0
+FAILED=0
+FAILED_IDS=""
+
+run_test() {
+    local id=$1 title=$2 fn=$3 log
+    if [ "$SELECTED" != "  " ]; then case "$SELECTED" in *" $id "*) ;; *) return ;; esac; fi
+    TOTAL=$((TOTAL + 1))
+    T="$TMPROOT/$id"
+    mkdir -p "$T"
+    log="$TMPROOT/$id.log"
+    (
+        trap stop_stub EXIT
+        cd "$T" || exit 1
+        FAILS=0
+        "$fn"
+        [ "$FAILS" = 0 ]
+    ) >"$log" 2>&1
+    if [ $? = 0 ]; then
+        echo "ok $id $title"
+    else
+        FAILED=$((FAILED + 1))
+        FAILED_IDS="$FAILED_IDS $id"
+        echo "not ok $id $title"
+        sed -e 's/^/    /' "$log"
+    fi
+}
+
+run_test AC-1 ".claude-plugin/plugin.json" ac_1
+run_test AC-2 ".claude-plugin/marketplace.json" ac_2
+run_test AC-3 ".mcp.json names prod" ac_3
+run_test AC-4 "assets/icon.png is big-books' icon-512.png" ac_4
+run_test AC-5 "listing/tools-referenced.txt" ac_5
+run_test AC-6 "SKILL.md front matter, sections, tool names" ac_6
+run_test AC-7 "no forbidden copy terms in tracked files" ac_7
+run_test AC-8 "no secrets in tracked files" ac_8
+run_test AC-9 "listing/listing.json as committed" ac_9
+run_test AC-10 "build: pristine copy" ac_10
+run_test AC-11 "build: ZIP plugin.json" ac_11
+run_test AC-12 "build: ZIP mcp.json, SKILL.md, icon" ac_12
+run_test AC-13 "build: reproducible" ac_13
+run_test AC-14 "build: shortDescription 31" ac_14
+run_test AC-15 "build: shortDescription 30" ac_15
+run_test AC-16 "build: longDescription 2001 / 2000" ac_16
+run_test AC-17 "build: defaultPrompts limits" ac_17
+run_test AC-18 "build: categories, tagline, displayName limits" ac_18
+run_test AC-19 "build: http URL" ac_19
+run_test AC-20 "build: slug, required field" ac_20
+run_test AC-21 "build: supportEmail, brandColor" ac_21
+run_test AC-22 "build: forbidden copy" ac_22
+run_test AC-23 "build: review test cases" ac_23
+run_test AC-24 "build: demo recording URL" ac_24
+run_test AC-25 "build: secret keys" ac_25
+run_test AC-26 "build: tool references" ac_26
+run_test AC-27 "build: manifest version, sync, name" ac_27
+run_test AC-28 "build: .mcp.json URL" ac_28
+run_test AC-29 "build: icon checks" ac_29
+run_test AC-30 "build: every failure reported" ac_30
+run_test A8-JSON "build: unparseable JSON (rule JSON)" a8_json
+run_test A8-SKILL-FRONTMATTER "build: SKILL.md name (rule SKILL-FRONTMATTER)" a8_skill_frontmatter
+run_test A8-SKILL-SECTIONS "build: SKILL.md sections (rule SKILL-SECTIONS)" a8_skill_sections
+run_test A8-SKILL-YAML "build: unquoted SKILL.md description (rule SKILL-FRONTMATTER)" a8_skill_yaml
+run_test A8-TERMS-MISSING "build: missing forbidden-terms.txt fails closed (rule COPY-FORBIDDEN)" a8_terms_missing
+run_test A8-CAPABILITIES "build: 21 capabilities (rule LISTING-LENGTH)" a8_capabilities
+run_test A8-STALE-ZIP "build: a failed build deletes that version's ZIP" a8_stale_zip
+run_test AC-31 "check-server: default stub" ac_31
+run_test AC-32 "check-server: one behavior switched per run" ac_32
+run_test AC-33 "check-server: OpenAI challenge" ac_33
+run_test AC-34 "check-server: authenticated tools/list" ac_34
+run_test AC-35 "check-server: usage errors and timeout" ac_35
+run_test AC-36 "local-marketplace.sh" ac_36
+run_test AC-37 "release.sh" ac_37
+run_test AC-38 "workflows (static)" ac_38
+
+echo
+echo "$TOTAL tests, $((TOTAL - FAILED)) passed, $FAILED failed"
+[ -z "$FAILED_IDS" ] || echo "failed:$FAILED_IDS"
+[ "$FAILED" = 0 ]

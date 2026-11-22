@@ -1,0 +1,30 @@
+name: Contract check
+
+on:
+  schedule:
+    - cron: '17 11 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: prod
+            url: https://api.bigbooks.app/v1/mcp/message
+          - name: staging
+            url: https://staging.bigbooks.app/api/v1/mcp/message
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check ${{ matrix.name }}
+        env:
+          EXPECT_OPENAI_CHALLENGE: ${{ vars.EXPECT_OPENAI_CHALLENGE }}
+        run: |
+          flag=""
+          if [ "${{ matrix.name }}" = "prod" ] && [ "$EXPECT_OPENAI_CHALLENGE" = "true" ]; then flag="--expect-openai-challenge"; fi
+          scripts/check-server.sh "${{ matrix.url }}" $flag
