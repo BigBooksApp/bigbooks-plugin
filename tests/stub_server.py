@@ -26,7 +26,10 @@ prefixed URL such as /api/v1/mcp/message behaves like staging). --mode switches 
   tools-missing     tools/list omits plan_debt_payoff                         (AC-34)
   tools-sse         tools/list answers text/event-stream, one page            (AC-34)
                     (otherwise tools/list is application/json over two pages, nextCursor on the first)
-  hang              every request is read and never answered                  (AC-35)
+  hang              every request is read and never answered                  (AC-35, S2-AC-11)
+
+In every mode but hang, GET /ok answers 200, GET /moved answers 302 with "Location: /login" and GET /gone
+answers 404 (check-listing.sh, second spec S2-AC-6 to S2-AC-13); every other unknown path answers 404.
 
 The authenticated MCP session accepts only "Authorization: Bearer tok-123"; initialize issues the
 Mcp-Session-Id below, and tools/list without that id answers 400.
@@ -220,6 +223,12 @@ class Handler(BaseHTTPRequestHandler):
             if self.mode("mtls-true"):
                 doc["tls_client_certificate_bound_access_tokens"] = True
             return self.send(200, doc)
+        if path == "/ok":
+            return self.send(200, "ok", content_type="text/plain")
+        if path == "/moved":
+            return self.send(302, b"", headers={"Location": "/login"})
+        if path == "/gone":
+            return self.send(404, {"error": "not_found"})
         if path.endswith(CHALLENGE_SUFFIX):
             if self.mode("challenge-200"):
                 return self.send(200, "abc123", content_type="text/plain")

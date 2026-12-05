@@ -1,6 +1,10 @@
 #!/usr/bin/env bash
 # Acceptance tests for the BigBooks plugin package (spec: "AI directory listing", issue #409), AC-1 to AC-38,
-# plus a few A8-* checks of build.sh rules the spec's rule table defines but no AC exercises.
+# plus a few A8-* checks of build.sh rules the spec's rule table defines but no AC exercises, and the second
+# spec's criteria (2026-12-05, "Directory listing, pre-submission fixes") as S2-AC-<n>. Since the second spec the
+# plugin lives in plugins/bigbooks/ and the first spec's tests read it there.
+#
+# Some S2 tests compare with the published root commit 30033bb, so the clone must have it (not shallow).
 #
 #   tests/run.sh                  run every test
 #   tests/run.sh AC-10 AC-31      run only the named tests
@@ -25,6 +29,13 @@ TMPROOT=$(cd "$TMPROOT" && pwd -P)
 PROD_MCP_URL="https://api.bigbooks.app/v1/mcp/message"
 STAGING_MCP_URL="https://staging.bigbooks.app/api/v1/mcp/message"
 ICON_SHA256="82c452e9b27819afad8636f579a802941b17e93adcc33f7d197463462769cf73"
+SKILL_SHA256="d9517c553453eb402535ef29b7e1d2d0c268804c2207bd3e9eb5d4d4927dbb76"
+LICENSE_SHA256="96187573fb306ac8dce56e9c6dedfd9fac5ee72341e66a0d8bb2e5d3a1714fb1"
+# The listing's support URL (second spec, W1) and the dead one it replaced.
+SUPPORT_URL="https://github.com/BigBooksApp/bigbooks-plugin/issues"
+OLD_SUPPORT_URL="https://www.bigbooks.app/support"
+# The tree the second spec was written against: the published 1.0.0 root commit.
+BASE_COMMIT=30033bb
 STUB_SESSION_ID="stub-session-5d1c"
 # Split so this file never contains the literal strings AC-8 scans every tracked file for.
 PEM_MARKER='-----BEG''IN'
@@ -50,10 +61,19 @@ search_accounts
 search_journals
 set_acting_party"
 
+# The plugin folder (second spec, W3): everything a Claude install ships lives under plugins/bigbooks/.
+PLUGIN_DIR=plugins/bigbooks
+P_PLUGIN=$PLUGIN_DIR/.claude-plugin/plugin.json
+P_MCP=$PLUGIN_DIR/.mcp.json
+P_SKILL=$PLUGIN_DIR/skills/bigbooks/SKILL.md
+P_ICON=$PLUGIN_DIR/assets/icon.png
+P_README=$PLUGIN_DIR/README.md
+P_LICENSE=$PLUGIN_DIR/LICENSE
+
 # Files every build test needs in its pristine copy.
-BUILD_INPUTS=".claude-plugin/plugin.json .claude-plugin/marketplace.json .mcp.json listing/listing.json
-listing/openai-review.json listing/tools-referenced.txt listing/forbidden-terms.txt skills/bigbooks/SKILL.md
-assets/icon.png scripts/build.sh"
+BUILD_INPUTS="$P_PLUGIN .claude-plugin/marketplace.json $P_MCP listing/listing.json
+listing/openai-review.json listing/tools-referenced.txt listing/forbidden-terms.txt $P_SKILL
+$P_ICON $P_README $P_LICENSE README.md LICENSE scripts/build.sh"
 
 for tool in jq zip unzip git python3 curl; do
     command -v "$tool" >/dev/null 2>&1 || { echo "tests/run.sh: $tool not found" >&2; exit 2; }
@@ -171,7 +191,7 @@ build() {
 }
 
 # The checkout's own version: the first release is 1.0.0, later commits and releases move it.
-VERSION=$(jq -r '.version // empty' "$REPO/.claude-plugin/plugin.json" 2>/dev/null)
+VERSION=$(jq -r '.version // empty' "$REPO/$P_PLUGIN" 2>/dev/null)
 
 zip_of() { echo "$1/dist/bigbooks-openai-$2.zip"; }
 
@@ -202,7 +222,7 @@ expect_build_error() {
 # set_short DIR TEXT: shortDescription and the manifests' description, kept in sync.
 set_short() {
     jqe "$1/listing/listing.json" '.shortDescription = $s' --arg s "$2"
-    jqe "$1/.claude-plugin/plugin.json" '.description = $s' --arg s "$2"
+    jqe "$1/$P_PLUGIN" '.description = $s' --arg s "$2"
     jqe "$1/.claude-plugin/marketplace.json" '.plugins[0].description = $s' --arg s "$2"
 }
 
@@ -323,8 +343,8 @@ need_check_server() {
 # ---- AC-1 to AC-9: static content --------------------------------------------------------------------
 
 ac_1() {
-    local f="$REPO/.claude-plugin/plugin.json"
-    require_files "$REPO" .claude-plugin/plugin.json || return
+    local f="$REPO/$P_PLUGIN"
+    require_files "$REPO" "$P_PLUGIN" || return
     jq -e . "$f" >/dev/null 2>&1 || { fail "plugin.json does not parse"; return; }
     expect_json "$f" "name" '.name == "bigbooks"'
     expect_json "$f" "displayName" '.displayName == "BigBooks"'
@@ -332,7 +352,7 @@ ac_1() {
     expect_json "$f" "icon" '.icon == "./assets/icon.png"'
     expect_json "$f" "privacyPolicyUrl" '.privacyPolicyUrl == "https://www.bigbooks.app/privacy"'
     expect_json "$f" "termsOfServiceUrl" '.termsOfServiceUrl == "https://www.bigbooks.app/terms"'
-    expect_json "$f" "supportUrl" '.supportUrl == "https://www.bigbooks.app/support"'
+    expect_json "$f" "supportUrl (second spec W1)" '.supportUrl == $u' --arg u "$SUPPORT_URL"
     expect_json "$f" "repository" '.repository == "https://github.com/BigBooksApp/bigbooks-plugin"'
 }
 
@@ -344,22 +364,22 @@ ac_2() {
     expect_json "$f" "owner.name non-empty" '(.owner.name | type) == "string" and (.owner.name | length) > 0'
     expect_json "$f" "exactly one plugin entry" '(.plugins | type) == "array" and (.plugins | length) == 1'
     expect_json "$f" "entry name" '.plugins[0].name == "bigbooks"'
-    expect_json "$f" "entry source" '.plugins[0].source == "./"'
+    expect_json "$f" "entry source (second spec W3)" '.plugins[0].source == "./plugins/bigbooks"'
     for k in version icon documentationUrl supportUrl privacyPolicyUrl termsOfServiceUrl; do
         jtrue "$f" '.plugins[0] | has($k) | not' --arg k "$k" || fail "the marketplace entry must not have '$k'"
     done
 }
 
 ac_3() {
-    local f="$REPO/.mcp.json"
-    require_files "$REPO" .mcp.json || return
+    local f="$REPO/$P_MCP"
+    require_files "$REPO" "$P_MCP" || return
     jtrue "$f" '. == {"mcpServers":{"bigbooks":{"type":"http","url":$u}}}' --arg u "$PROD_MCP_URL" ||
         fail ".mcp.json is $(jq -c . "$f" 2>&1 | head -c 300)"
 }
 
 ac_4() {
-    require_files "$REPO" assets/icon.png || return
-    [ "$(sha256 "$REPO/assets/icon.png")" = "$ICON_SHA256" ] || fail "assets/icon.png SHA-256 is $(sha256 "$REPO/assets/icon.png")"
+    require_files "$REPO" "$P_ICON" || return
+    [ "$(sha256 "$REPO/$P_ICON")" = "$ICON_SHA256" ] || fail "assets/icon.png SHA-256 is $(sha256 "$REPO/$P_ICON")"
 }
 
 ac_5() {
@@ -370,8 +390,8 @@ ac_5() {
 }
 
 ac_6() {
-    local f="$REPO/skills/bigbooks/SKILL.md" headings expected name
-    require_files "$REPO" skills/bigbooks/SKILL.md || return
+    local f="$REPO/$P_SKILL" headings expected name
+    require_files "$REPO" "$P_SKILL" || return
     [ "$(head -n 1 "$f")" = "---" ] || fail "SKILL.md does not start with YAML front matter (---)"
     sed -n '2,/^---$/p' "$f" | grep -Eq "^name:[[:space:]]*[\"']?bigbooks[\"']?[[:space:]]*$" ||
         fail "front matter lacks 'name: bigbooks'"
@@ -394,7 +414,7 @@ repo_files() { (cd "$REPO" && git ls-files -co --exclude-standard); }
 
 shipped_files_present() {
     local files=$1 f missing=""
-    for f in .claude-plugin/plugin.json listing/listing.json skills/bigbooks/SKILL.md README.md; do
+    for f in "$P_PLUGIN" listing/listing.json "$P_SKILL" "$P_README" README.md; do
         printf '%s\n' "$files" | grep -qx "$f" || missing="$missing $f"
     done
     [ -z "$missing" ] || { fail "not implemented yet, the checkout lacks:$missing"; return 1; }
@@ -437,7 +457,7 @@ ac_9() {
     expect_json "$f" "shortDescription of 1 to 30 code points" '(.shortDescription | type) == "string" and (.shortDescription | length) <= 30'
     expect_json "$f" "privacyPolicyUrl" '.privacyPolicyUrl == "https://www.bigbooks.app/privacy"'
     expect_json "$f" "termsOfServiceUrl" '.termsOfServiceUrl == "https://www.bigbooks.app/terms"'
-    expect_json "$f" "supportUrl" '.supportUrl == "https://www.bigbooks.app/support"'
+    expect_json "$f" "supportUrl (second spec W1)" '.supportUrl == $u' --arg u "$SUPPORT_URL"
     expect_json "$f" "websiteUrl" '.websiteUrl == "https://www.bigbooks.app"'
     # Not in AC-9's text: the owner's decision at approval (updated 2026-11-22) fixes the support email.
     expect_json "$f" "supportEmail (Decisions at approval)" '.supportEmail == "bigbooks@bigbooks.app"'
@@ -498,9 +518,9 @@ ac_12() {
     jtrue "$T/zip-mcp.json" '. == {"$schema":"https://agent-plugins.org/schemas/1.0.0/mcp.schema.json","mcpServers":{"bigbooks":{"type":"streamable-http","url":$u}}}' --arg u "$PROD_MCP_URL" ||
         fail "the ZIP's mcp.json is $(jq -c . "$T/zip-mcp.json" 2>&1 | head -c 300)"
     unzip -p "$zip" skills/bigbooks/SKILL.md >"$T/zip-skill.md" 2>/dev/null
-    cmp -s "$T/zip-skill.md" "$COPY/skills/bigbooks/SKILL.md" || fail "the ZIP's SKILL.md differs from the tracked file"
+    cmp -s "$T/zip-skill.md" "$COPY/$P_SKILL" || fail "the ZIP's SKILL.md differs from the tracked file"
     unzip -p "$zip" assets/icon.png >"$T/zip-icon.png" 2>/dev/null
-    cmp -s "$T/zip-icon.png" "$COPY/assets/icon.png" || fail "the ZIP's icon.png differs from the tracked file"
+    cmp -s "$T/zip-icon.png" "$COPY/$P_ICON" || fail "the ZIP's icon.png differs from the tracked file"
 }
 
 ac_13() {
@@ -581,7 +601,7 @@ ac_18() {
 ac_19() {
     fresh p || return
     jqe "$COPY/listing/listing.json" '.privacyPolicyUrl = "http://www.bigbooks.app/privacy"'
-    jqe "$COPY/.claude-plugin/plugin.json" '.privacyPolicyUrl = "http://www.bigbooks.app/privacy"'
+    jqe "$COPY/$P_PLUGIN" '.privacyPolicyUrl = "http://www.bigbooks.app/privacy"'
     build "$COPY" --allow-missing-demo
     expect_build_error "http privacyPolicyUrl" LISTING-URL privacyPolicyUrl
 }
@@ -618,11 +638,11 @@ ac_22() {
     build "$COPY" --allow-missing-demo
     expect_build_error "'MCP' in tagline" COPY-FORBIDDEN mcp
     fresh skill || return
-    printf '\nTransfer money between accounts\n' >>"$COPY/skills/bigbooks/SKILL.md"
+    printf '\nTransfer money between accounts\n' >>"$COPY/$P_SKILL"
     build "$COPY" --allow-missing-demo
     expect_build_error "'Transfer money' in SKILL.md" COPY-FORBIDDEN skills/bigbooks/SKILL.md
     fresh never || return
-    printf '\nBigBooks never moves money or pays bills.\n' >>"$COPY/skills/bigbooks/SKILL.md"
+    printf '\nBigBooks never moves money or pays bills.\n' >>"$COPY/$P_SKILL"
     build "$COPY" --allow-missing-demo
     expect_build_ok "a 'never moves money' line in SKILL.md"
 }
@@ -665,7 +685,7 @@ ac_25() {
     build "$COPY" --allow-missing-demo
     expect_build_error "test_credentials in openai-review.json" SECRET-KEY test_credentials
     fresh headers || return
-    jqe "$COPY/.mcp.json" '.mcpServers.bigbooks.headers = {"Authorization": "x"}'
+    jqe "$COPY/$P_MCP" '.mcpServers.bigbooks.headers = {"Authorization": "x"}'
     build "$COPY" --allow-missing-demo
     expect_build_error "non-empty headers in .mcp.json" SECRET-KEY
 }
@@ -673,7 +693,7 @@ ac_25() {
 ac_26() {
     local f
     fresh skill || return
-    printf '\nUse `get_net_worth` for a total.\n' >>"$COPY/skills/bigbooks/SKILL.md"
+    printf '\nUse `get_net_worth` for a total.\n' >>"$COPY/$P_SKILL"
     build "$COPY" --allow-missing-demo
     expect_build_error "unlisted tool in SKILL.md" TOOLS-REFERENCED get_net_worth
     fresh review || return
@@ -689,11 +709,11 @@ ac_26() {
 
 ac_27() {
     fresh version || return
-    jqe "$COPY/.claude-plugin/plugin.json" '.version = "1.0"'
+    jqe "$COPY/$P_PLUGIN" '.version = "1.0"'
     build "$COPY" --allow-missing-demo
     expect_build_error "version 1.0" MANIFEST-VERSION
     fresh desc || return
-    jqe "$COPY/.claude-plugin/plugin.json" '.description = "Something else entirely"'
+    jqe "$COPY/$P_PLUGIN" '.description = "Something else entirely"'
     build "$COPY" --allow-missing-demo
     expect_build_error "manifest description out of sync" MANIFEST-SYNC
     fresh name || return
@@ -704,22 +724,22 @@ ac_27() {
 
 ac_28() {
     fresh p || return
-    jqe "$COPY/.mcp.json" '.mcpServers.bigbooks.url = $u' --arg u "$STAGING_MCP_URL"
+    jqe "$COPY/$P_MCP" '.mcpServers.bigbooks.url = $u' --arg u "$STAGING_MCP_URL"
     build "$COPY" --allow-missing-demo
     expect_build_error "staging URL in .mcp.json" MCP-URL
 }
 
 ac_29() {
     fresh small || return
-    python3 "$TESTS_DIR/fixtures/make_png.py" 32 32 "$COPY/assets/icon.png"
+    python3 "$TESTS_DIR/fixtures/make_png.py" 32 32 "$COPY/$P_ICON"
     build "$COPY" --allow-missing-demo
     expect_build_error "32x32 icon" ICON
     fresh oblong || return
-    python3 "$TESTS_DIR/fixtures/make_png.py" 512 256 "$COPY/assets/icon.png"
+    python3 "$TESTS_DIR/fixtures/make_png.py" 512 256 "$COPY/$P_ICON"
     build "$COPY" --allow-missing-demo
     expect_build_error "512x256 icon" ICON
     fresh text || return
-    printf 'not a png\n' >"$COPY/assets/icon.png"
+    printf 'not a png\n' >"$COPY/$P_ICON"
     build "$COPY" --allow-missing-demo
     expect_build_error "text file as icon" ICON
 }
@@ -743,23 +763,23 @@ a8_json() {
 
 a8_skill_frontmatter() {
     fresh p || return
-    sed 's/^name:[[:space:]]*bigbooks[[:space:]]*$/name: other/' "$COPY/skills/bigbooks/SKILL.md" >"$T/skill" &&
-        mv "$T/skill" "$COPY/skills/bigbooks/SKILL.md"
+    sed 's/^name:[[:space:]]*bigbooks[[:space:]]*$/name: other/' "$COPY/$P_SKILL" >"$T/skill" &&
+        mv "$T/skill" "$COPY/$P_SKILL"
     build "$COPY" --allow-missing-demo
     expect_build_error "front matter name: other" SKILL-FRONTMATTER
 }
 
 a8_skill_sections() {
     fresh p || return
-    grep -v '^## Budget check' "$COPY/skills/bigbooks/SKILL.md" >"$T/skill" && mv "$T/skill" "$COPY/skills/bigbooks/SKILL.md"
+    grep -v '^## Budget check' "$COPY/$P_SKILL" >"$T/skill" && mv "$T/skill" "$COPY/$P_SKILL"
     build "$COPY" --allow-missing-demo
     expect_build_error "'## Budget check' removed" SKILL-SECTIONS
 }
 
 a8_skill_yaml() {
     fresh p || return
-    sed 's/^description: "\(.*\)"$/description: \1/' "$COPY/skills/bigbooks/SKILL.md" >"$T/skill" &&
-        mv "$T/skill" "$COPY/skills/bigbooks/SKILL.md"
+    sed 's/^description: "\(.*\)"$/description: \1/' "$COPY/$P_SKILL" >"$T/skill" &&
+        mv "$T/skill" "$COPY/$P_SKILL"
     build "$COPY" --allow-missing-demo
     expect_build_error "unquoted description containing ': '" SKILL-FRONTMATTER
 }
@@ -933,16 +953,16 @@ ac_36() {
     mkdir -p "$out"
     (cd "$T" && "$COPY/scripts/local-marketplace.sh" "$STAGING_MCP_URL" "$out") >"$T/lm.out" 2>"$T/lm.err"
     [ $? = 0 ] || fail "empty out-dir: expected exit 0 (stderr: $(snippet "$T/lm.err"))"
-    jtrue "$out/.mcp.json" '.mcpServers.bigbooks.url == $u' --arg u "$STAGING_MCP_URL" || fail ".mcp.json URL is not the staging URL"
-    jtrue "$out/.mcp.json" '. == ($t[0] | .mcpServers.bigbooks.url = $u)' --slurpfile t "$COPY/.mcp.json" --arg u "$STAGING_MCP_URL" ||
+    jtrue "$out/$P_MCP" '.mcpServers.bigbooks.url == $u' --arg u "$STAGING_MCP_URL" || fail ".mcp.json URL is not the staging URL"
+    jtrue "$out/$P_MCP" '. == ($t[0] | .mcpServers.bigbooks.url = $u)' --slurpfile t "$COPY/$P_MCP" --arg u "$STAGING_MCP_URL" ||
         fail ".mcp.json differs from the tracked one beyond its URL"
     jtrue "$out/.claude-plugin/marketplace.json" '.name == "bigbooks-local"' || fail "marketplace name is not bigbooks-local"
     jtrue "$out/.claude-plugin/marketplace.json" 'del(.name) == ($t[0] | del(.name))' --slurpfile t "$COPY/.claude-plugin/marketplace.json" ||
         fail "marketplace.json differs from the tracked one beyond its name"
-    jtrue "$out/.claude-plugin/plugin.json" '. == $t[0]' --slurpfile t "$COPY/.claude-plugin/plugin.json" ||
+    jtrue "$out/$P_PLUGIN" '. == $t[0]' --slurpfile t "$COPY/$P_PLUGIN" ||
         fail "plugin.json differs from the tracked one"
-    cmp -s "$out/skills/bigbooks/SKILL.md" "$COPY/skills/bigbooks/SKILL.md" || fail "SKILL.md is not byte-identical"
-    cmp -s "$out/assets/icon.png" "$COPY/assets/icon.png" || fail "icon.png is not byte-identical"
+    cmp -s "$out/$P_SKILL" "$COPY/$P_SKILL" || fail "SKILL.md is not byte-identical"
+    cmp -s "$out/$P_ICON" "$COPY/$P_ICON" || fail "icon.png is not byte-identical"
     grep -qF "claude plugin marketplace add" "$T/lm.out" || fail "stdout lacks 'claude plugin marketplace add <out-dir>'"
     grep -qF "claude plugin install bigbooks@bigbooks-local" "$T/lm.out" || fail "stdout lacks 'claude plugin install bigbooks@bigbooks-local'"
     [ -z "$(git -C "$COPY" status --porcelain)" ] || fail "the repo is dirty afterwards: $(git -C "$COPY" status --porcelain | tr '\n' '|')"
@@ -964,7 +984,7 @@ release_repo() {
     RR=$COPY
     ORIGIN="$T/$1.origin.git"
     jqe "$RR/listing/openai-review.json" '.demo_recording_url = $u' --arg u "$3" || return 1
-    jtrue "$RR/.claude-plugin/plugin.json" '.version == $v' --arg v "$2" || jqe "$RR/.claude-plugin/plugin.json" '.version = $v' --arg v "$2" || return 1
+    jtrue "$RR/$P_PLUGIN" '.version == $v' --arg v "$2" || jqe "$RR/$P_PLUGIN" '.version = $v' --arg v "$2" || return 1
     (
         cd "$RR" && git commit -q -am "fixture: version $2, demo $3" --allow-empty &&
             git init -q --bare "$ORIGIN" && git remote add origin "$ORIGIN" && git push -q origin main
@@ -973,14 +993,14 @@ release_repo() {
 
 release() { (cd "$RR" && "$RR/scripts/release.sh" "$@") >"$T/release.out" 2>"$T/release.err"; RELEASE_RC=$?; }
 
-version_of() { jq -r .version "$RR/.claude-plugin/plugin.json" 2>/dev/null; }
+version_of() { jq -r .version "$RR/$P_PLUGIN" 2>/dev/null; }
 
 # expect_unchanged LABEL HEAD: no new commit, no tag, version 1.0.0, plugin.json as committed.
 expect_unchanged() {
     [ "$(git -C "$RR" rev-parse HEAD)" = "$2" ] || fail "$1: a commit was made"
     [ -z "$(git -C "$RR" tag -l)" ] || fail "$1: a tag was made: $(git -C "$RR" tag -l | tr '\n' ' ')"
     [ "$(version_of)" = "1.0.0" ] || fail "$1: plugin.json version is $(version_of)"
-    git -C "$RR" diff --quiet -- .claude-plugin/plugin.json || fail "$1: plugin.json was left modified"
+    git -C "$RR" diff --quiet -- "$P_PLUGIN" || fail "$1: plugin.json was left modified"
 }
 
 ac_37() {
@@ -1005,7 +1025,7 @@ ac_37() {
         [ "$RELEASE_RC" = 2 ] || fail "release.sh $v: expected exit 2, got $RELEASE_RC"
         expect_unchanged "release.sh $v" "$head"
     done
-    printf '\n' >>"$RR/skills/bigbooks/SKILL.md"
+    printf '\n' >>"$RR/$P_SKILL"
     release 1.0.1
     [ "$RELEASE_RC" = 2 ] || fail "uncommitted change: expected exit 2, got $RELEASE_RC"
     expect_unchanged "uncommitted change" "$head"
@@ -1086,9 +1106,606 @@ ac_38() {
     done
 }
 
+# ---- S2-*: second spec (2026-12-05, directory listing pre-submission fixes, issue #409) -------------------
+#
+# The second spec numbers its own criteria AC-1 to AC-34; here they are S2-AC-<n>, so the first spec's AC-1 to
+# AC-38 above keep their ids (S2-AC-26 requires every one of them to still pass). S2-AC-5 (live URLs),
+# S2-AC-29/30 (GitHub), S2-AC-31 (claude plugin validate) and S2-AC-32 to 34 (big-books) are not here.
+
+# The six files of the plugin folder (C-locale order).
+PLUGIN_FILES="$PLUGIN_DIR/.claude-plugin/plugin.json
+$PLUGIN_DIR/.mcp.json
+$PLUGIN_DIR/LICENSE
+$PLUGIN_DIR/README.md
+$PLUGIN_DIR/assets/icon.png
+$PLUGIN_DIR/skills/bigbooks/SKILL.md"
+
+# base_has: the base commit's objects are in this clone (a shallow clone, as actions/checkout makes by default, lacks them).
+base_has() {
+    git -C "$REPO" cat-file -e "$BASE_COMMIT^{commit}" 2>/dev/null ||
+        { fail "setup: commit $BASE_COMMIT is not in this clone (shallow? CI needs actions/checkout with fetch-depth: 0)"; return 1; }
+}
+
+# base_file PATH OUT: PATH as committed in the base commit.
+base_file() { git -C "$REPO" show "$BASE_COMMIT:$1" >"$2" 2>"$T/base-show.err" || { fail "setup: git show $BASE_COMMIT:$1 failed"; return 1; }; }
+
+# base_tree NAME: the base commit's tree at $T/NAME, committed once on main like a pristine copy (sets BASE).
+base_tree() {
+    local d="$T/$1"
+    base_has || return 1
+    mkdir -p "$d"
+    git -C "$REPO" archive "$BASE_COMMIT" | tar -x -C "$d" || { fail "setup: git archive $BASE_COMMIT failed"; return 1; }
+    (
+        cd "$d" &&
+            git init -q -b main &&
+            git config user.name "Plugin Tests" &&
+            git config user.email "tests@example.invalid" &&
+            git config commit.gpgsign false &&
+            git add -A &&
+            git commit -q -m base
+    ) >"$T/.git-$1.log" 2>&1 || { fail "setup: could not commit the base tree: $(snippet "$T/.git-$1.log")"; return 1; }
+    BASE=$d
+}
+
+# json_diff A B FILTER: a one-line diff of two JSON files after FILTER (for failure details).
+json_diff() { diff <(jq -S "$3" "$1" 2>&1) <(jq -S "$3" "$2" 2>&1) | head -c 400 | tr '\n' '|'; }
+
+# words_outside_fences FILE: whitespace-separated words outside ``` fenced code blocks.
+words_outside_fences() { awk '/^[[:space:]]*```/ { fenced = !fenced; next } !fenced { n += NF } END { print n + 0 }' "$1"; }
+
+# user_part ROOT_README: the root README up to, not including, its "## For maintainers" line, trailing blank lines
+# trimmed to one final newline (the spec's definition of plugins/bigbooks/README.md).
+user_part() {
+    python3 -c '
+import sys
+lines = open(sys.argv[1]).read().split("\n")
+cut = [i for i, l in enumerate(lines) if l.rstrip() == "## For maintainers"]
+lines = lines[: cut[0]] if cut else lines
+while lines and not lines[-1].strip():
+    lines.pop()
+sys.stdout.write("\n".join(lines) + "\n")
+' "$1"
+}
+
+s2_ac_1() {
+    local f
+    require_files "$REPO" "$P_PLUGIN" listing/listing.json || return
+    for f in "$P_PLUGIN" listing/listing.json; do
+        expect_json "$REPO/$f" "$f supportUrl" '.supportUrl == $u' --arg u "$SUPPORT_URL"
+    done
+    base_has || return
+    base_file .claude-plugin/plugin.json "$T/base-plugin.json" || return
+    base_file listing/listing.json "$T/base-listing.json" || return
+    jtrue "$REPO/$P_PLUGIN" 'del(.supportUrl) == ($b[0] | del(.supportUrl))' --slurpfile b "$T/base-plugin.json" ||
+        fail "$P_PLUGIN differs from $BASE_COMMIT's .claude-plugin/plugin.json beyond supportUrl: $(json_diff "$T/base-plugin.json" "$REPO/$P_PLUGIN" 'del(.supportUrl)')"
+    jtrue "$REPO/listing/listing.json" 'del(.supportUrl) == ($b[0] | del(.supportUrl))' --slurpfile b "$T/base-listing.json" ||
+        fail "listing/listing.json differs from $BASE_COMMIT's beyond supportUrl: $(json_diff "$T/base-listing.json" "$REPO/listing/listing.json" 'del(.supportUrl)')"
+    jtrue "$REPO/listing/listing.json" '.supportEmail == $b[0].supportEmail' --slurpfile b "$T/base-listing.json" ||
+        fail "supportEmail changed"
+}
+
+s2_ac_2() {
+    local f files
+    require_files "$REPO" README.md "$P_README" || return
+    for f in README.md "$P_README"; do
+        grep -qxF -- "- Support: $SUPPORT_URL" "$REPO/$f" || fail "$f lacks the line '- Support: $SUPPORT_URL'"
+    done
+    files=$(repo_files)
+    while IFS= read -r f; do
+        case "$f" in tests/*) continue ;; esac
+        [ -f "$REPO/$f" ] || continue
+        grep -qF "bigbooks.app/support" "$REPO/$f" && fail "$f contains 'bigbooks.app/support'"
+    done <<EOF
+$files
+EOF
+}
+
+s2_ac_3() {
+    local zip bzip e p="$T/zip-plugin.json" bp="$T/base-zip-plugin.json" entries
+    fresh p || return
+    build "$COPY" --allow-missing-demo
+    expect_build_ok "pristine build"
+    [ "$(tail -n 1 "$BUILD_OUT")" = "BUILT dist/bigbooks-openai-1.0.0.zip" ] || fail "last stdout line is '$(tail -n 1 "$BUILD_OUT")'"
+    zip=$(zip_of "$COPY" 1.0.0)
+    [ -f "$zip" ] || { fail "no dist/bigbooks-openai-1.0.0.zip"; return; }
+    entries=$(unzip -Z1 "$zip" | LC_ALL=C sort | tr '\n' ' ')
+    [ "$entries" = "assets/icon.png mcp.json plugin.json skills/bigbooks/SKILL.md " ] || fail "ZIP entries are: $entries"
+    unzip -p "$zip" plugin.json >"$p" 2>/dev/null
+    expect_json "$p" "interface.supportURL" '.extensions["com.openai"].interface.supportURL == $u' --arg u "$SUPPORT_URL"
+    base_tree base || return
+    build "$BASE" --allow-missing-demo
+    bzip=$(zip_of "$BASE" 1.0.0)
+    [ -f "$bzip" ] || { fail "setup: the $BASE_COMMIT tree built no ZIP (exit $BUILD_RC, stderr: $(snippet "$BUILD_ERR"))"; return; }
+    for e in mcp.json skills/bigbooks/SKILL.md assets/icon.png; do
+        unzip -p "$zip" "$e" >"$T/new-member" 2>/dev/null
+        unzip -p "$bzip" "$e" >"$T/base-member" 2>/dev/null
+        [ -s "$T/new-member" ] && cmp -s "$T/new-member" "$T/base-member" || fail "ZIP member $e is not byte-identical to the $BASE_COMMIT build's"
+    done
+    unzip -p "$bzip" plugin.json >"$bp" 2>/dev/null
+    jtrue "$p" 'del(.extensions["com.openai"].interface.supportURL) == ($b[0] | del(.extensions["com.openai"].interface.supportURL))' --slurpfile b "$bp" ||
+        fail "the ZIP's plugin.json differs from the $BASE_COMMIT build's beyond supportURL: $(json_diff "$bp" "$p" 'del(.extensions["com.openai"].interface.supportURL)')"
+}
+
+s2_ac_4() {
+    fresh p || return
+    jqe "$COPY/listing/listing.json" '.supportUrl = $u' --arg u "$OLD_SUPPORT_URL"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "listing supportUrl set back to the old URL" MANIFEST-SYNC supportUrl
+}
+
+# ---- S2-AC-6 to S2-AC-13: check-listing.sh against the stub ---------------------------------------------
+
+need_check_listing() {
+    [ -x "$REPO/scripts/check-listing.sh" ] || { fail "not implemented yet, missing: scripts/check-listing.sh (executable)"; return 1; }
+}
+
+# listing_x NAME [JQ FILTER [JQ ARGS...]]: the committed listing with its five URL fields at the stub's /ok, then
+# FILTER applied ($b is the stub's base URL) (sets LX).
+listing_x() {
+    local name=$1 flt=${2:-.}
+    shift
+    [ $# -gt 0 ] && shift
+    LX="$T/listing-$name.json"
+    jq --arg b "$STUB_BASE" '.websiteUrl = $b + "/ok" | .supportUrl = $b + "/ok" | .privacyPolicyUrl = $b + "/ok"
+        | .termsOfServiceUrl = $b + "/ok" | .documentationUrl = $b + "/ok"' "$REPO/listing/listing.json" >"$LX.tmp" 2>"$T/jq.err" &&
+        jq --arg b "$STUB_BASE" "$@" "$flt" "$LX.tmp" >"$LX" 2>>"$T/jq.err" ||
+        { fail "setup: listing X ($name) could not be written: $(snippet "$T/jq.err")"; return 1; }
+}
+
+# check_listing ARGS...: run the repo's scripts/check-listing.sh like check_server (non-loopback plain http goes
+# to the stub as a proxy, so it is recorded and never leaves the machine).
+check_listing() {
+    CHECK_OUT="$T/check.out"
+    CHECK_ERR="$T/check.err"
+    local start proxy="http://127.0.0.1:${STUB_PORT:-9}"
+    start=$(date +%s)
+    http_proxy=$proxy HTTP_PROXY=$proxy https_proxy=$proxy HTTPS_PROXY=$proxy no_proxy=127.0.0.1,localhost \
+        NO_PROXY=127.0.0.1,localhost with_timeout 170 "$REPO/scripts/check-listing.sh" "$@" >"$CHECK_OUT" 2>"$CHECK_ERR"
+    CHECK_RC=$?
+    CHECK_SECS=$(($(date +%s) - start))
+}
+
+# expect_out_line LINE: stdout has exactly this line.
+expect_out_line() {
+    grep -qxF -- "$1" "$CHECK_OUT" 2>/dev/null || fail "stdout lacks the line '$1' (stdout: $(snippet "$CHECK_OUT") stderr: $(snippet "$CHECK_ERR"))"
+}
+
+s2_ac_6() {
+    need_check_listing || return
+    start_stub "" || return
+    listing_x x || return
+    check_listing --listing "$LX"
+    expect_check_rc 0 "listing X"
+    printf '%s\n' "PASS L1 websiteUrl" "PASS L2 supportUrl" "PASS L3 privacyPolicyUrl" "PASS L4 termsOfServiceUrl" \
+        "PASS L5 documentationUrl" "5 passed, 0 failed" >"$T/expected.out"
+    cmp -s "$T/expected.out" "$CHECK_OUT" || fail "stdout is not exactly the six expected lines: $(diff "$T/expected.out" "$CHECK_OUT" | head -c 500 | tr '\n' '|')"
+}
+
+s2_ac_7() {
+    need_check_listing || return
+    start_stub "" || return
+    listing_x moved '.supportUrl = $b + "/moved"' || return
+    check_listing --listing "$LX"
+    expect_check_rc 1 "supportUrl at /moved"
+    expect_out_line "FAIL L2 supportUrl: expected 200, got 302 (Location: /login)"
+    expect_last_line "4 passed, 1 failed" "supportUrl at /moved"
+    jtrue "$STUB_LOG" '[.[] | select(.path == "/login")] | length == 0' --slurp ||
+        fail "the stub got a request for /login: the redirect was followed"
+}
+
+s2_ac_8() {
+    need_check_listing || return
+    start_stub "" || return
+    listing_x gone '.privacyPolicyUrl = $b + "/gone"' || return
+    check_listing --listing "$LX"
+    expect_check_rc 1 "privacyPolicyUrl at /gone"
+    expect_out_line "FAIL L3 privacyPolicyUrl: expected 200, got 404"
+    expect_last_line "4 passed, 1 failed" "privacyPolicyUrl at /gone"
+}
+
+s2_ac_9() {
+    local label
+    need_check_listing || return
+    for label in plain-http removed; do
+        start_stub "" || return
+        case "$label" in
+        plain-http) listing_x "$label" '.termsOfServiceUrl = "http://example.com/terms"' || return ;;
+        removed) listing_x "$label" 'del(.termsOfServiceUrl)' || return ;;
+        esac
+        check_listing --listing "$LX"
+        expect_check_rc 1 "termsOfServiceUrl $label"
+        expect_out_line "FAIL L4 termsOfServiceUrl: not an https:// URL"
+        expect_last_line "4 passed, 1 failed" "termsOfServiceUrl $label"
+        [ "$(stub_requests)" = 4 ] || fail "termsOfServiceUrl $label: the stub logged $(stub_requests) requests, expected 4 (paths: $(jq -r .path "$STUB_LOG" 2>/dev/null | tr '\n' ' '))"
+        stop_stub
+    done
+}
+
+s2_ac_10() {
+    need_check_listing || return
+    start_stub "" || return
+    listing_x fragment '.documentationUrl = $b + "/ok#readme"' || return
+    check_listing --listing "$LX"
+    expect_out_line "PASS L5 documentationUrl"
+    jtrue "$STUB_LOG" '[.[] | select(.path | contains("#"))] | length == 0' --slurp ||
+        fail "a logged path carries the fragment: $(jq -r .path "$STUB_LOG" 2>/dev/null | tr '\n' ' ')"
+    jtrue "$STUB_LOG" '[.[] | select(.path == "/ok")] | length == 5' --slurp ||
+        fail "expected five requests for /ok (the documentationUrl one without its fragment), logged: $(jq -r .path "$STUB_LOG" 2>/dev/null | tr '\n' ' ')"
+}
+
+s2_ac_11() {
+    local i name
+    need_check_listing || return
+    start_stub hang || return
+    listing_x x || return
+    check_listing --listing "$LX"
+    expect_check_rc 1 "a stub that never answers"
+    [ "$CHECK_SECS" -le 150 ] || fail "a stub that never answers: the script took ${CHECK_SECS}s (limit 150s)"
+    i=0
+    for name in websiteUrl supportUrl privacyPolicyUrl termsOfServiceUrl documentationUrl; do
+        i=$((i + 1))
+        expect_out_line "FAIL L$i $name: not reachable"
+    done
+    expect_last_line "0 passed, 5 failed" "a stub that never answers"
+}
+
+s2_ac_12() {
+    local label
+    need_check_listing || return
+    start_stub "" || return
+    listing_x x || return
+    printf 'not json {\n' >"$T/not-json.json"
+    for label in missing not-json no-value unknown-option; do
+        case "$label" in
+        missing) check_listing --listing "$T/nonexistent.json" ;;
+        not-json) check_listing --listing "$T/not-json.json" ;;
+        no-value) check_listing --listing ;;
+        unknown-option) check_listing --listing "$LX" --nope ;;
+        esac
+        expect_check_rc 2 "usage error ($label)"
+        [ -s "$CHECK_OUT" ] && fail "usage error ($label): stdout is not empty: $(snippet "$CHECK_OUT")"
+        grep -qE '^(usage:|check-listing\.sh: )' "$CHECK_ERR" ||
+            fail "usage error ($label): no stderr line starting 'usage:' or 'check-listing.sh: ' (stderr: $(snippet "$CHECK_ERR"))"
+    done
+}
+
+s2_ac_13() {
+    need_check_listing || return
+    start_stub "" || return
+    listing_x x || return
+    check_listing --listing "$LX"
+    [ "$(stub_requests)" = 5 ] || fail "the stub logged $(stub_requests) requests, expected 5"
+    jtrue "$STUB_LOG" 'all(.[]; .method == "GET")' --slurp || fail "not every request is a GET: $(jq -r .method "$STUB_LOG" 2>/dev/null | tr '\n' ' ')"
+    jtrue "$STUB_LOG" 'all(.[]; .headers | has("authorization") | not)' --slurp || fail "a request carries an Authorization header"
+    jtrue "$STUB_LOG" 'all(.[]; .headers | has("cookie") | not)' --slurp || fail "a request carries a Cookie header"
+}
+
+# ---- S2-AC-14, S2-AC-28: workflows ----------------------------------------------------------------------
+
+# WORKFLOW_CHECK MODE FILE: prints one problem per line. MODE contract: triggers schedule and workflow_dispatch, and
+# a job outside any matrix runs scripts/check-listing.sh. MODE ci: triggers pull_request, push to main, tags v* and
+# workflow_dispatch. Uses PyYAML when present, else a line-based reading of the file.
+WORKFLOW_CHECK='
+import re, sys
+mode, path = sys.argv[1], sys.argv[2]
+text = open(path).read()
+problems = []
+try:
+    import yaml
+except ImportError:
+    yaml = None
+if yaml is not None:
+    doc = yaml.safe_load(text) or {}
+    on = doc.get("on", doc.get(True)) or {}
+    if isinstance(on, str):
+        on = {on: None}
+    elif isinstance(on, list):
+        on = dict((k, None) for k in on)
+    jobs = dict((name, (job, yaml.safe_dump(job))) for name, job in (doc.get("jobs") or {}).items())
+    def has_matrix(job):
+        return isinstance(job, dict) and isinstance(job.get("strategy"), dict) and "matrix" in job["strategy"]
+    def push_has(key, value):
+        push = on.get("push") or {}
+        return isinstance(push, dict) and value in (push.get(key) or [])
+else:
+    block = re.search(r"^on:\s*\n((?:[ \t].*\n|\s*\n)*)", text, re.M)
+    on_text = block.group(1) if block else ""
+    on = dict((k, None) for k in re.findall(r"^  ([A-Za-z_]+):", on_text, re.M))
+    jobs_text = text[text.find("\njobs:") :] if "\njobs:" in text else ""
+    parts = re.split(r"^  ([A-Za-z0-9_-]+):\s*$", jobs_text, flags=re.M)
+    jobs = dict((parts[i], (None, parts[i + 1])) for i in range(1, len(parts) - 1, 2))
+    has_matrix = None
+    def push_has(key, value):
+        m = re.search(r"^    " + key + r":\s*\[?([^\n\]]*)", on_text, re.M)
+        return bool(m) and value in [v.strip().strip("\"\x27") for v in m.group(1).split(",")]
+want = {"contract": ["schedule", "workflow_dispatch"], "ci": ["pull_request", "push", "workflow_dispatch"]}[mode]
+for t in want:
+    if t not in on:
+        problems.append("no %s trigger (triggers: %s)" % (t, sorted(map(str, on))))
+if mode == "ci":
+    if not push_has("branches", "main"):
+        problems.append("push does not name branch main")
+    if not push_has("tags", "v*"):
+        problems.append("push does not name tags v*")
+if mode == "contract":
+    runners = [n for n, (job, body) in jobs.items() if "scripts/check-listing.sh" in body]
+    if not runners:
+        problems.append("no job runs scripts/check-listing.sh (jobs: %s)" % sorted(jobs))
+    for n in runners:
+        job, body = jobs[n]
+        matrix = has_matrix(job) if has_matrix else ("matrix" in body)
+        if matrix:
+            problems.append("job %s runs scripts/check-listing.sh inside a matrix" % n)
+        if "scripts/check-server.sh" in body:
+            problems.append("job %s runs scripts/check-listing.sh in the server check job" % n)
+for p in problems:
+    print(p)
+sys.exit(1 if problems else 0)
+'
+
+# workflow_secrets FILE: the secrets.* names FILE references, one per line.
+workflow_secrets() { grep -oE 'secrets\.[A-Za-z0-9_]+' "$1" | sort -u; }
+
+s2_ac_14() {
+    local f="$REPO/.github/workflows/contract.yml" s
+    require_files "$REPO" .github/workflows/contract.yml || return
+    python3 -c "$YAML_CHECK" "$f" >"$T/yaml.err" 2>&1 || fail "contract.yml does not parse: $(snippet "$T/yaml.err")"
+    python3 -c "$WORKFLOW_CHECK" contract "$f" >"$T/wf.out" 2>&1 || fail "contract.yml: $(snippet "$T/wf.out")"
+    for s in "scripts/check-server.sh" "$PROD_MCP_URL" "$STAGING_MCP_URL" "scripts/check-listing.sh"; do
+        grep -qF -- "$s" "$f" || fail "contract.yml lacks '$s'"
+    done
+    s=$(workflow_secrets "$f" | tr '\n' ' ')
+    [ -z "$s" ] || fail "contract.yml references secrets: $s"
+}
+
+s2_ac_28() {
+    local f="$REPO/.github/workflows/ci.yml" s ref strict_root strict_plugin
+    require_files "$REPO" .github/workflows/ci.yml || return
+    python3 -c "$YAML_CHECK" "$f" >"$T/yaml.err" 2>&1 || fail "ci.yml does not parse: $(snippet "$T/yaml.err")"
+    python3 -c "$WORKFLOW_CHECK" ci "$f" >"$T/wf.out" 2>&1 || fail "ci.yml: $(snippet "$T/wf.out")"
+    for s in "tests/run.sh" "scripts/build.sh"; do
+        grep -qF -- "$s" "$f" || fail "ci.yml lacks '$s'"
+    done
+    # Both validate commands, or neither (the W4 fallback, which the PR description must then state).
+    strict_root=0
+    strict_plugin=0
+    grep -Eq 'claude plugin validate --strict \.([[:space:]]|$)' "$f" && strict_root=1
+    grep -Eq 'claude plugin validate --strict \./plugins/bigbooks/?([[:space:]]|$)' "$f" && strict_plugin=1
+    [ "$strict_root" = "$strict_plugin" ] ||
+        fail "ci.yml runs only one of 'claude plugin validate --strict .' ($strict_root) and 'claude plugin validate --strict ./plugins/bigbooks' ($strict_plugin)"
+    [ "$strict_root$strict_plugin" = 11 ] || echo "# note: neither validate command is in ci.yml (the W4 fallback); the PR description must say so"
+    for s in $(workflow_secrets "$f"); do
+        [ "$s" = "secrets.GITHUB_TOKEN" ] || fail "ci.yml references $s"
+    done
+    grep -E '^[[:space:]]*(-[[:space:]]+)?uses:' "$f" | sed -E 's/^[[:space:]]*(-[[:space:]]+)?uses:[[:space:]]*//; s/[[:space:]]+#.*$//; s/["'"'"']//g; s/[[:space:]]*$//' >"$T/uses"
+    while IFS= read -r ref; do
+        case "$ref" in
+        actions/*) ;;
+        *@*) printf '%s' "${ref##*@}" | grep -Eq '^[0-9a-f]{40}$' || fail "ci.yml: '$ref' is not pinned to a commit SHA" ;;
+        *) fail "ci.yml: '$ref' is not pinned to a commit SHA" ;;
+        esac
+    done <"$T/uses"
+}
+
+# ---- S2-AC-15 to S2-AC-18, S2-AC-27: the plugin folder -------------------------------------------------
+
+s2_ac_15() {
+    local files got f
+    files=$(repo_files)
+    got=$(printf '%s\n' "$files" | grep "^$PLUGIN_DIR/" | LC_ALL=C sort)
+    [ "$got" = "$PLUGIN_FILES" ] || fail "files under $PLUGIN_DIR/ are: $(printf '%s' "$got" | tr '\n' ' ') (expected: $(printf '%s' "$PLUGIN_FILES" | tr '\n' ' '))"
+    for f in .claude-plugin/plugin.json .mcp.json skills/bigbooks/SKILL.md assets/icon.png; do
+        printf '%s\n' "$files" | grep -qxF "$f" && fail "$f is still at the repository root"
+    done
+}
+
+s2_ac_16() {
+    local f
+    require_files "$REPO" "$P_ICON" "$P_SKILL" LICENSE "$P_LICENSE" "$P_MCP" || return
+    [ "$(sha256 "$REPO/$P_ICON")" = "$ICON_SHA256" ] || fail "$P_ICON SHA-256 is $(sha256 "$REPO/$P_ICON")"
+    [ "$(sha256 "$REPO/$P_SKILL")" = "$SKILL_SHA256" ] || fail "$P_SKILL SHA-256 is $(sha256 "$REPO/$P_SKILL")"
+    for f in LICENSE "$P_LICENSE"; do
+        [ "$(sha256 "$REPO/$f")" = "$LICENSE_SHA256" ] || fail "$f SHA-256 is $(sha256 "$REPO/$f")"
+    done
+    base_has || return
+    base_file .mcp.json "$T/base-mcp.json" || return
+    jtrue "$REPO/$P_MCP" '. == $b[0]' --slurpfile b "$T/base-mcp.json" ||
+        fail "$P_MCP differs from $BASE_COMMIT's .mcp.json: $(json_diff "$T/base-mcp.json" "$REPO/$P_MCP" .)"
+}
+
+s2_ac_17() {
+    local f="$REPO/.claude-plugin/marketplace.json"
+    require_files "$REPO" .claude-plugin/marketplace.json || return
+    jq -e . "$f" >/dev/null 2>&1 || { fail "marketplace.json does not parse"; return; }
+    expect_json "$f" "name" '.name == "bigbooks"'
+    expect_json "$f" "top-level description" '(.description | type) == "string" and (.description | length) > 0'
+    expect_json "$f" "exactly one plugin entry" '(.plugins | type) == "array" and (.plugins | length) == 1'
+    expect_json "$f" "entry name" '.plugins[0].name == "bigbooks"'
+    expect_json "$f" "entry source" '.plugins[0].source == "./plugins/bigbooks"'
+}
+
+s2_ac_18() {
+    local f="$REPO/$P_README" s n
+    require_files "$REPO" "$P_README" README.md || return
+    for s in "## Install" "## What it does" "## Links"; do
+        grep -qx -- "$s[[:space:]]*" "$f" || fail "$P_README lacks the heading '$s'"
+    done
+    for s in "claude plugin marketplace add BigBooksApp/bigbooks-plugin" "claude plugin install bigbooks@bigbooks"; do
+        grep -qF -- "$s" "$f" || fail "$P_README lacks '$s'"
+    done
+    n=$(words_outside_fences "$f")
+    [ "$n" -ge 40 ] || fail "$P_README has $n words outside fenced code blocks (at least 40)"
+    for s in "For maintainers" "scripts/" "tests/" "listing/"; do
+        grep -qF -- "$s" "$f" && fail "$P_README contains '$s'"
+    done
+    grep -qx -- "## For maintainers[[:space:]]*" "$REPO/README.md" || fail "README.md lacks '## For maintainers'"
+    grep -qF -- "scripts/check-listing.sh" "$REPO/README.md" || fail "README.md lacks 'scripts/check-listing.sh'"
+}
+
+s2_ac_27() {
+    local files
+    files=$(repo_files)
+    printf '%s\n' "$files" | grep -qxF "$P_README" || { fail "not implemented yet: the tree is not the new layout ($P_README is not tracked)"; return; }
+    ac_7
+    ac_8
+}
+
+# ---- S2-AC-19 to S2-AC-23: build.sh's new rules ---------------------------------------------------------
+
+s2_ac_19() {
+    fresh extra || return
+    printf 'notes\n' >"$COPY/$PLUGIN_DIR/notes.txt"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "extra plugins/bigbooks/notes.txt" PLUGIN-FILES "$PLUGIN_DIR/notes.txt"
+    fresh nomcp || return
+    rm "$COPY/$P_MCP"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "plugins/bigbooks/.mcp.json deleted" PLUGIN-FILES "$P_MCP"
+}
+
+s2_ac_20() {
+    fresh word || return
+    python3 -c '
+import re, sys
+p = sys.argv[1]
+t = open(p).read()
+m = re.search(r"\b[A-Za-z]{5,}\b", t)
+open(p, "w").write(t[: m.start()] + "Zebra" + m.group(0) + t[m.end():])
+' "$COPY/$P_README" || { fail "setup: could not change a word"; return; }
+    build "$COPY" --allow-missing-demo
+    expect_build_error "one word of $P_README changed" README-SYNC
+    fresh nomaint || return
+    grep -v '^## For maintainers' "$COPY/README.md" >"$T/readme" && mv "$T/readme" "$COPY/README.md"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "root README without '## For maintainers'" README-SYNC
+}
+
+# readmes_with N: both READMEs' user-facing part is N plain words plus a fenced block of ten words (kept in sync).
+readmes_with() {
+    local i words=""
+    i=0
+    while [ $i -lt "$1" ]; do words="$words ledger"; i=$((i + 1)); done
+    {
+        printf '%s\n\n' "${words# }"
+        printf '```\nalpha beta gamma delta epsilon zeta eta theta iota kappa\n```\n\n'
+        printf '## For maintainers\n\nMaintainer notes.\n'
+    } >"$COPY/README.md"
+    user_part "$COPY/README.md" >"$COPY/$P_README"
+}
+
+s2_ac_21() {
+    fresh w39 || return
+    readmes_with 39
+    build "$COPY" --allow-missing-demo
+    expect_build_error "39 words outside code blocks" README-WORDS
+    has_line "$BUILD_ERR" "ERROR README-SYNC:" && fail "39 words: README-SYNC fired, so the fixture is out of sync (stderr: $(snippet "$BUILD_ERR"))"
+    fresh w40 || return
+    readmes_with 40
+    build "$COPY" --allow-missing-demo
+    has_line "$BUILD_ERR" "ERROR README-WORDS:" && fail "40 words: a README-WORDS error (stderr: $(snippet "$BUILD_ERR"))"
+    has_line "$BUILD_ERR" "ERROR README-SYNC:" && fail "40 words: README-SYNC fired, so the fixture is out of sync (stderr: $(snippet "$BUILD_ERR"))"
+}
+
+s2_ac_22() {
+    fresh byte || return
+    { printf 'X'; tail -c +2 "$COPY/$P_LICENSE"; } >"$T/license" && mv "$T/license" "$COPY/$P_LICENSE"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "one byte of $P_LICENSE changed" LICENSE-SYNC
+    fresh gone || return
+    rm "$COPY/$P_LICENSE"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "$P_LICENSE deleted" LICENSE-SYNC
+    expect_build_error "$P_LICENSE deleted" PLUGIN-FILES "$P_LICENSE"
+}
+
+s2_ac_23() {
+    fresh anon || return
+    python3 -c '
+import sys
+p = sys.argv[1]
+lines = open(p).read().split("\n")
+i = [n for n, l in enumerate(lines) if l.rstrip() == "## For maintainers"][0]
+lines[i:i] = ["We anonymize names.", ""]
+open(p, "w").write("\n".join(lines))
+' "$COPY/README.md" || { fail "setup: README.md has no '## For maintainers' line"; return; }
+    user_part "$COPY/README.md" >"$COPY/$P_README"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "'We anonymize names.' in both READMEs" COPY-FORBIDDEN "$P_README"
+}
+
+# ---- S2-AC-24, S2-AC-25: local-marketplace.sh and release.sh in the new layout -------------------------
+
+s2_ac_24() {
+    local out="$T/out" busy="$T/busy" before after f got expected
+    fresh p || return
+    require_files "$COPY" scripts/local-marketplace.sh || return
+    mkdir -p "$out"
+    (cd "$T" && "$COPY/scripts/local-marketplace.sh" "$STAGING_MCP_URL" "$out") >"$T/lm.out" 2>"$T/lm.err"
+    [ $? = 0 ] || fail "empty out-dir: expected exit 0 (stderr: $(snippet "$T/lm.err"))"
+    jtrue "$out/.claude-plugin/marketplace.json" '.name == "bigbooks-local"' || fail "marketplace name is not bigbooks-local"
+    jtrue "$out/.claude-plugin/marketplace.json" '.plugins[0].source == "./plugins/bigbooks"' || fail "marketplace entry source is not ./plugins/bigbooks"
+    jtrue "$out/$P_MCP" '.mcpServers.bigbooks.url == $u' --arg u "$STAGING_MCP_URL" || fail "$P_MCP URL is not the staging URL"
+    for f in "$P_SKILL" "$P_ICON" "$P_README" "$P_LICENSE" "$P_PLUGIN"; do
+        cmp -s "$out/$f" "$COPY/$f" || fail "$f is not byte-identical to the tracked one"
+    done
+    got=$(cd "$out" && find . -type f | sed 's|^\./||' | LC_ALL=C sort | tr '\n' ' ')
+    expected=$(printf '%s\n' .claude-plugin/marketplace.json "$PLUGIN_FILES" | LC_ALL=C sort | tr '\n' ' ')
+    [ "$got" = "$expected" ] || fail "the output's files are: $got (expected: $expected)"
+    [ -z "$(git -C "$COPY" status --porcelain)" ] || fail "the repo is dirty afterwards: $(git -C "$COPY" status --porcelain | tr '\n' '|')"
+
+    mkdir -p "$busy"
+    printf 'keep me\n' >"$busy/keep.txt"
+    before=$(cd "$busy" && ls -A && cat keep.txt)
+    (cd "$T" && "$COPY/scripts/local-marketplace.sh" "$STAGING_MCP_URL" "$busy") >"$T/lm2.out" 2>"$T/lm2.err"
+    [ $? = 2 ] || fail "non-empty out-dir: expected exit 2"
+    after=$(cd "$busy" && ls -A && cat keep.txt)
+    [ "$before" = "$after" ] || fail "non-empty out-dir was changed"
+}
+
+s2_ac_25() {
+    local head
+    release_repo bump 1.0.0 "https://example.com/demo.mp4" || return
+    head=$(git -C "$RR" rev-parse HEAD)
+    release 1.0.1
+    [ "$RELEASE_RC" = 0 ] || fail "release.sh 1.0.1: expected exit 0, got $RELEASE_RC (stderr: $(snippet "$T/release.err"))"
+    [ "$(jq -r .version "$RR/$P_PLUGIN" 2>/dev/null)" = "1.0.1" ] || fail "$P_PLUGIN version is $(jq -r .version "$RR/$P_PLUGIN" 2>&1)"
+    [ "$(git -C "$RR" log -1 --format=%s)" = "Release 1.0.1" ] || fail "HEAD subject is '$(git -C "$RR" log -1 --format=%s)'"
+    [ "$(git -C "$RR" rev-parse -q --verify 'v1.0.1^{commit}')" = "$(git -C "$RR" rev-parse HEAD)" ] || fail "tag v1.0.1 missing or not at HEAD"
+    [ "$(git --git-dir="$ORIGIN" rev-parse main)" = "$head" ] || fail "origin main moved: something was pushed"
+    [ -z "$(git --git-dir="$ORIGIN" tag -l)" ] || fail "origin got a tag: something was pushed"
+}
+
+# ---- S2-AC-26: the whole suite ------------------------------------------------------------------------
+
+# Every id the first spec's suite printed on 2026-12-05; none may disappear.
+FIRST_SPEC_IDS="AC-1 AC-2 AC-3 AC-4 AC-5 AC-6 AC-7 AC-8 AC-9 AC-10 AC-11 AC-12 AC-13 AC-14 AC-15 AC-16 AC-17 AC-18 AC-19
+AC-20 AC-21 AC-22 AC-23 AC-24 AC-25 AC-26 AC-27 AC-28 AC-29 AC-30 AC-31 AC-32 AC-33 AC-34 AC-35 AC-36 AC-37 AC-38
+A8-JSON A8-SKILL-FRONTMATTER A8-SKILL-SECTIONS A8-SKILL-YAML A8-TERMS-MISSING A8-CAPABILITIES A8-STALE-ZIP"
+
+s2_ac_26() {
+    local ids id results="$RESULTS" all=1
+    ids=$(grep -E '^run_test ' "$TESTS_DIR/run.sh" | cut -d' ' -f2 | grep -vx 'S2-AC-26')
+    for id in $FIRST_SPEC_IDS; do
+        printf '%s\n' "$ids" | grep -qxF "$id" || fail "tests/run.sh no longer runs $id"
+    done
+    for id in $ids; do grep -qE "^(ok|not ok) $id " "$results" 2>/dev/null || all=0; done
+    if [ "$all" = 0 ]; then
+        # Run on its own (or with a selection): run every other test in a child run.
+        "$TESTS_DIR/run.sh" $ids >"$T/full.out" 2>&1
+        results="$T/full.out"
+        case "$(tail -n 1 "$T/full.out")" in *", 0 failed") ;; *) fail "the child run's last line is '$(tail -n 1 "$T/full.out")'" ;; esac
+    else
+        [ "$FAILED" = 0 ] || fail "$FAILED test(s) failed in this run:$FAILED_IDS"
+    fi
+    for id in $ids; do
+        grep -qE "^ok $id " "$results" || fail "no 'ok $id' line"
+    done
+}
+
 # ---- runner ------------------------------------------------------------------------------------------
 
 SELECTED=" $* "
+RESULTS="$TMPROOT/results"
 TOTAL=0
 FAILED=0
 FAILED_IDS=""
@@ -1109,18 +1726,20 @@ run_test() {
     ) >"$log" 2>&1
     if [ $? = 0 ]; then
         echo "ok $id $title"
+        echo "ok $id $title" >>"$RESULTS"
     else
         FAILED=$((FAILED + 1))
         FAILED_IDS="$FAILED_IDS $id"
         echo "not ok $id $title"
+        echo "not ok $id $title" >>"$RESULTS"
         sed -e 's/^/    /' "$log"
     fi
 }
 
-run_test AC-1 ".claude-plugin/plugin.json" ac_1
+run_test AC-1 "plugins/bigbooks/.claude-plugin/plugin.json" ac_1
 run_test AC-2 ".claude-plugin/marketplace.json" ac_2
-run_test AC-3 ".mcp.json names prod" ac_3
-run_test AC-4 "assets/icon.png is big-books' icon-512.png" ac_4
+run_test AC-3 "plugins/bigbooks/.mcp.json names prod" ac_3
+run_test AC-4 "plugins/bigbooks/assets/icon.png is big-books' icon-512.png" ac_4
 run_test AC-5 "listing/tools-referenced.txt" ac_5
 run_test AC-6 "SKILL.md front matter, sections, tool names" ac_6
 run_test AC-7 "no forbidden copy terms in tracked files" ac_7
@@ -1162,6 +1781,33 @@ run_test AC-35 "check-server: usage errors and timeout" ac_35
 run_test AC-36 "local-marketplace.sh" ac_36
 run_test AC-37 "release.sh" ac_37
 run_test AC-38 "workflows (static)" ac_38
+run_test S2-AC-1 "supportUrl is the issues page; manifests otherwise as in 30033bb" s2_ac_1
+run_test S2-AC-2 "Support line in both READMEs; old support URL gone" s2_ac_2
+run_test S2-AC-3 "build: ZIP changes only in supportURL" s2_ac_3
+run_test S2-AC-4 "build: old supportUrl in the listing only (MANIFEST-SYNC)" s2_ac_4
+run_test S2-AC-6 "check-listing: all five URLs live" s2_ac_6
+run_test S2-AC-7 "check-listing: redirect not followed" s2_ac_7
+run_test S2-AC-8 "check-listing: 404" s2_ac_8
+run_test S2-AC-9 "check-listing: not an https:// URL" s2_ac_9
+run_test S2-AC-10 "check-listing: fragment not sent" s2_ac_10
+run_test S2-AC-11 "check-listing: server never answers" s2_ac_11
+run_test S2-AC-12 "check-listing: usage errors" s2_ac_12
+run_test S2-AC-13 "check-listing: plain GETs, no credentials" s2_ac_13
+run_test S2-AC-14 "contract.yml: listing job" s2_ac_14
+run_test S2-AC-15 "plugins/bigbooks holds exactly six files" s2_ac_15
+run_test S2-AC-16 "moved files unchanged" s2_ac_16
+run_test S2-AC-17 "marketplace.json points at ./plugins/bigbooks" s2_ac_17
+run_test S2-AC-18 "plugin README is user-facing; root README keeps maintainers" s2_ac_18
+run_test S2-AC-19 "build: PLUGIN-FILES" s2_ac_19
+run_test S2-AC-20 "build: README-SYNC" s2_ac_20
+run_test S2-AC-21 "build: README-WORDS 39 / 40" s2_ac_21
+run_test S2-AC-22 "build: LICENSE-SYNC" s2_ac_22
+run_test S2-AC-23 "build: COPY-FORBIDDEN scans the plugin README" s2_ac_23
+run_test S2-AC-24 "local-marketplace.sh writes the plugins/bigbooks layout" s2_ac_24
+run_test S2-AC-25 "release.sh bumps plugins/bigbooks/.claude-plugin/plugin.json" s2_ac_25
+run_test S2-AC-27 "no forbidden terms or secrets on the new tree" s2_ac_27
+run_test S2-AC-28 "ci.yml: triggers, both validate commands" s2_ac_28
+run_test S2-AC-26 "the whole suite passes, every id kept (last)" s2_ac_26
 
 echo
 echo "$TOTAL tests, $((TOTAL - FAILED)) passed, $FAILED failed"
