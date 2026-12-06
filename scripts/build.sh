@@ -228,7 +228,7 @@ fi
 if [ -f "$TOOLS" ]; then
     LC_ALL=C sort -u "$TOOLS" | cmp -s - "$TOOLS" || err TOOLS-REFERENCED "$TOOLS is unsorted or has duplicates"
     REFS=""
-    [ -f "$SKILL" ] && REFS=$(grep -oE '`[a-z]+(_[a-z0-9]+)+`' "$SKILL" | tr -d '`')
+    [ -f "$SKILL" ] && REFS=$(grep -oE '`[a-z][a-z0-9_]*`' "$SKILL" | tr -d '`')
     [ "$REVIEW_OK" = 1 ] && REFS="$REFS
 $(jq -r '[.test_cases.positive[]? | .tools_triggered[]? | strings] | .[]' "$REVIEW")"
     for name in $(printf '%s\n' "$REFS" | LC_ALL=C sort -u); do
@@ -296,10 +296,13 @@ if [ -f "$SKILL" ]; then
     EXPECTED="Ground rules
 Month-end review
 Budget check
+Build a budget
 Debt payoff
 Compare scenarios
+Reconcile an account
+Clean up duplicates
 When a call is refused"
-    [ "$HEADINGS" = "$EXPECTED" ] || err SKILL-SECTIONS "$SKILL ## headings must be, in order: Ground rules, Month-end review, Budget check, Debt payoff, Compare scenarios, When a call is refused"
+    [ "$HEADINGS" = "$EXPECTED" ] || err SKILL-SECTIONS "$SKILL ## headings must be, in order: Ground rules, Month-end review, Budget check, Build a budget, Debt payoff, Compare scenarios, Reconcile an account, Clean up duplicates, When a call is refused"
     LINES=$(wc -l <"$SKILL" | tr -d ' ')
     [ "$LINES" -le 300 ] || err SKILL-SECTIONS "$SKILL has $LINES lines, limit 300"
 else
