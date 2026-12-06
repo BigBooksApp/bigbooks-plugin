@@ -47,46 +47,44 @@ ok() { [ -f "$1" ] && jq -e . "$1" >/dev/null 2>&1; }
 VERSION=$(jq -r '.version // empty' "$PLUGIN" 2>/dev/null)
 [ -n "$VERSION" ] && rm -f "dist/bigbooks-openai-$VERSION.zip"
 
-# ---- JSON: every tracked .json file parses ----------------------------------------------------------------
+# File lists are NUL-separated, so git never C-quotes a name (it does for a double quote, a backslash, a tab, a
+# newline or, without core.quotePath=false, any byte above 0x7F) and a name holding a newline stays one name.
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    JSON_FILES=$(git ls-files -co --exclude-standard '*.json')
+    json_files() { git ls-files -z -co --exclude-standard -- '*.json'; }
+    folder_files() { git ls-files -z -co --exclude-standard -- "$PLUGIN_DIR"; }
 else
-    JSON_FILES=$(find . -name '*.json' -not -path './dist/*' -not -path './.git/*' | sed 's|^\./||')
+    json_files() { find . -name '*.json' -not -path './dist/*' -not -path './.git/*' -print0; }
+    folder_files() { find "$PLUGIN_DIR" ! -type d -print0 2>/dev/null; }
 fi
-while IFS= read -r f; do
-    [ -n "$f" ] && [ -f "$f" ] || continue
-    jq -e . "$f" >/dev/null 2>&1 || err JSON "$f does not parse"
-done <<EOF
-$JSON_FILES
-EOF
+
+# shown NAME: the name on one line (a tab or newline in it printed as "?").
+shown() { printf '%s' "$1" | tr '\n\t' '??'; }
+
+# ---- JSON: every tracked .json file parses ----------------------------------------------------------------
+while IFS= read -r -d '' f; do
+    f=${f#./}
+    [ -f "$f" ] || continue
+    jq -e . "$f" >/dev/null 2>&1 || err JSON "$(shown "$f") does not parse"
+done < <(json_files)
 
 # ---- plugin folder ----------------------------------------------------------------------------------------
-# PLUGIN-FILES: plugins/bigbooks holds exactly the six files an install may ship.
-if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    FOLDER_FILES=$(git -c core.quotePath=false ls-files -co --exclude-standard "$PLUGIN_DIR")
-else
-    FOLDER_FILES=$(find "$PLUGIN_DIR" -type f 2>/dev/null | sed 's|^\./||')
-fi
-PRESENT=""
-while IFS= read -r f; do
-    [ -n "$f" ] && [ -f "$f" ] && PRESENT="$PRESENT$f
-"
-done <<EOF
-$FOLDER_FILES
-EOF
-EXPECTED_FILES=".claude-plugin/plugin.json .mcp.json LICENSE README.md assets/icon.png skills/bigbooks/SKILL.md"
-for rel in $EXPECTED_FILES; do
-    printf '%s' "$PRESENT" | grep -qxF -- "$PLUGIN_DIR/$rel" || err PLUGIN-FILES "$PLUGIN_DIR/$rel is missing"
-done
-while IFS= read -r f; do
-    [ -n "$f" ] || continue
+# PLUGIN-FILES: plugins/bigbooks holds exactly the six files an install may ship, each a regular file. Every path
+# under it is compared as a whole name: anything else there (a file, a symlink to anything, a submodule) is an extra,
+# and the only path passed over is a tracked one that is gone from the disk, which then counts as missing.
+SEEN=" "
+while IFS= read -r -d '' f; do
+    [ -e "$f" ] || [ -L "$f" ] || continue
     case "${f#"$PLUGIN_DIR"/}" in
-    .claude-plugin/plugin.json | .mcp.json | LICENSE | README.md | assets/icon.png | skills/bigbooks/SKILL.md) ;;
-    *) err PLUGIN-FILES "$f is not one of the six files $PLUGIN_DIR may hold" ;;
+    .claude-plugin/plugin.json | .mcp.json | LICENSE | README.md | assets/icon.png | skills/bigbooks/SKILL.md)
+        SEEN="$SEEN${f#"$PLUGIN_DIR"/} "
+        { [ -f "$f" ] && [ ! -L "$f" ]; } || err PLUGIN-FILES "$f is not a regular file"
+        ;;
+    *) err PLUGIN-FILES "$(shown "$f") is not one of the six files $PLUGIN_DIR may hold" ;;
     esac
-done <<EOF
-$PRESENT
-EOF
+done < <(folder_files)
+for rel in .claude-plugin/plugin.json .mcp.json LICENSE README.md assets/icon.png skills/bigbooks/SKILL.md; do
+    case "$SEEN" in *" $rel "*) ;; *) err PLUGIN-FILES "$PLUGIN_DIR/$rel is missing" ;; esac
+done
 
 # README-SYNC: the plugin README is the root README up to its "## For maintainers" line, trailing blank lines trimmed.
 # README-WORDS: at least 40 words outside fenced code blocks.
@@ -214,15 +212,14 @@ elif [ ! -f "$REVIEW" ]; then
 fi
 
 # ---- secrets ----------------------------------------------------------------------------------------------
-while IFS= read -r f; do
-    [ -n "$f" ] && [ -f "$f" ] || continue
+while IFS= read -r -d '' f; do
+    f=${f#./}
+    [ -f "$f" ] || continue
     jq -e . "$f" >/dev/null 2>&1 || continue
     for key in $(jq -r '[.. | objects | keys[]] | unique | map(select(ascii_downcase | . == "test_credentials" or . == "reviewer_instructions" or . == "clientsecret" or . == "password" or . == "token")) | .[]' "$f"); do
-        err SECRET-KEY "$f has the forbidden key $key"
+        err SECRET-KEY "$(shown "$f") has the forbidden key $key"
     done
-done <<EOF
-$JSON_FILES
-EOF
+done < <(json_files)
 if ok "$MCP" && jq -e '[(.mcpServers // {})[] | (.headers // {}) | select(length > 0)] | length > 0' "$MCP" >/dev/null 2>&1; then
     err SECRET-KEY "$MCP has a non-empty headers object"
 fi
