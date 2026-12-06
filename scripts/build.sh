@@ -63,7 +63,7 @@ EOF
 # ---- plugin folder ----------------------------------------------------------------------------------------
 # PLUGIN-FILES: plugins/bigbooks holds exactly the six files an install may ship.
 if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-    FOLDER_FILES=$(git ls-files -co --exclude-standard "$PLUGIN_DIR")
+    FOLDER_FILES=$(git -c core.quotePath=false ls-files -co --exclude-standard "$PLUGIN_DIR")
 else
     FOLDER_FILES=$(find "$PLUGIN_DIR" -type f 2>/dev/null | sed 's|^\./||')
 fi
@@ -80,8 +80,8 @@ for rel in $EXPECTED_FILES; do
 done
 while IFS= read -r f; do
     [ -n "$f" ] || continue
-    case " $EXPECTED_FILES " in
-    *" ${f#"$PLUGIN_DIR"/} "*) ;;
+    case "${f#"$PLUGIN_DIR"/}" in
+    .claude-plugin/plugin.json | .mcp.json | LICENSE | README.md | assets/icon.png | skills/bigbooks/SKILL.md) ;;
     *) err PLUGIN-FILES "$f is not one of the six files $PLUGIN_DIR may hold" ;;
     esac
 done <<EOF

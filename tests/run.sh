@@ -410,7 +410,7 @@ When a call is refused"
 }
 
 # Files in the checkout (tracked plus untracked, non-ignored), one per line.
-repo_files() { (cd "$REPO" && git ls-files -co --exclude-standard); }
+repo_files() { (cd "$REPO" && git -c core.quotePath=false ls-files -co --exclude-standard); }
 
 shipped_files_present() {
     local files=$1 f missing=""
@@ -1561,6 +1561,14 @@ s2_ac_19() {
     rm "$COPY/$P_MCP"
     build "$COPY" --allow-missing-demo
     expect_build_error "plugins/bigbooks/.mcp.json deleted" PLUGIN-FILES "$P_MCP"
+    fresh nonascii || return
+    printf 'notes\n' >"$COPY/$PLUGIN_DIR/nötes.txt"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "extra non-ASCII file name" PLUGIN-FILES "$PLUGIN_DIR/nötes.txt"
+    fresh spaced || return
+    printf 'notes\n' >"$COPY/$PLUGIN_DIR/LICENSE README.md"
+    build "$COPY" --allow-missing-demo
+    expect_build_error "extra file named like two expected ones" PLUGIN-FILES "$PLUGIN_DIR/LICENSE README.md"
 }
 
 s2_ac_20() {

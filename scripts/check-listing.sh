@@ -4,7 +4,7 @@
 #   scripts/check-listing.sh [--listing <path>]      (default listing/listing.json)
 #
 # One stdout line per check, L1 to L5: "PASS <id> <name>" or "FAIL <id> <name>: <detail>", then "<p> passed, <f> failed".
-# Exit 0 when nothing failed, 1 when a check failed, 2 on a usage error. Redirects are not followed, every request has a
+# Exit 0 when nothing failed, 1 when a check failed, 2 on a usage error (including a listing that is not a JSON object). Redirects are not followed, every request has a
 # 20 s timeout and carries no Authorization header and no cookies; a URL's #fragment is not sent.
 # Needs bash 3.2+, curl, jq.
 set -u
@@ -65,7 +65,7 @@ check() {
     fi
     url=${url%%#*}
     : >"$WORK/headers"
-    code=$(curl -sS --connect-timeout 20 --max-time 20 -X GET -D "$WORK/headers" -o /dev/null -w '%{http_code}' "$url" 2>/dev/null) || code=000
+    code=$(curl -q -sS --connect-timeout 20 --max-time 20 -X GET -D "$WORK/headers" -o /dev/null -w '%{http_code}' "$url" 2>/dev/null) || code=000
     [ -n "$code" ] || code=000
     if [ "$code" = "000" ]; then
         fail "$id" "$name" "not reachable"
