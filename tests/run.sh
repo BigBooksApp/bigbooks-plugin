@@ -1,10 +1,13 @@
 #!/usr/bin/env bash
 # Acceptance tests for the BigBooks plugin package (spec: "AI directory listing", issue #409), AC-1 to AC-38,
 # plus a few A8-* checks of build.sh rules the spec's rule table defines but no AC exercises, and the second
-# spec's criteria (2026-12-05, "Directory listing, pre-submission fixes") as S2-AC-<n>. Since the second spec the
-# plugin lives in plugins/bigbooks/ and the first spec's tests read it there.
+# spec's criteria (2026-12-05, "Directory listing, pre-submission fixes") as S2-AC-<n>, and the third spec's
+# (2026-12-06, "Workflow-only plugin skill and routing guidance on the server", big-books#760) AC-14 to AC-29 as
+# S3-AC-<n>. Since the second spec the plugin lives in plugins/bigbooks/ and the first spec's tests read it there.
 #
-# Some S2 tests compare with the published root commit 30033bb, so the clone must have it (not shallow).
+# Some S2 tests compare with the published root commit 30033bb, and some S3 tests with 2f9bea1, so the clone must
+# have both (not shallow). The third spec moved SKILL.md off its SHA-256 pin and the suite off version 1.0.0: it
+# passes at any valid plugin.json version (S3-AC-25).
 #
 #   tests/run.sh                  run every test
 #   tests/run.sh AC-10 AC-31      run only the named tests
@@ -29,7 +32,6 @@ TMPROOT=$(cd "$TMPROOT" && pwd -P)
 PROD_MCP_URL="https://api.bigbooks.app/v1/mcp/message"
 STAGING_MCP_URL="https://staging.bigbooks.app/api/v1/mcp/message"
 ICON_SHA256="82c452e9b27819afad8636f579a802941b17e93adcc33f7d197463462769cf73"
-SKILL_SHA256="d9517c553453eb402535ef29b7e1d2d0c268804c2207bd3e9eb5d4d4927dbb76"
 LICENSE_SHA256="96187573fb306ac8dce56e9c6dedfd9fac5ee72341e66a0d8bb2e5d3a1714fb1"
 # The listing's support URL (second spec, W1) and the dead one it replaced.
 SUPPORT_URL="https://github.com/BigBooksApp/bigbooks-plugin/issues"
@@ -41,7 +43,11 @@ STUB_SESSION_ID="stub-session-5d1c"
 PEM_MARKER='-----BEG''IN'
 JWT_BEARER='Bearer e''y'
 
-REFERENCED_TOOLS="compare_scenarios
+# The third spec's B2 (30 names, LC_ALL=C order); the first spec's A.5 had 19 of them.
+REFERENCED_TOOLS="autofill_budgets
+check_transfer_pairs
+compare_scenarios
+find_duplicate_journals
 find_unusual_journals
 get_account_balances
 get_acting_party
@@ -54,10 +60,18 @@ get_month_end_projection
 get_party_members
 get_pending_entries
 get_upcoming_bills
+link_bank_transaction
+link_investment_transaction
 list_scenarios
+merge_journals
 plan_debt_payoff
+reconcile_bank_account
+reconcile_investment_account
+repair_transfer_pairs
 run_scenario
+save_category_budget
 search_accounts
+search_budget_categories
 search_journals
 set_acting_party"
 
@@ -281,15 +295,15 @@ with_timeout() {
     return $rc
 }
 
-# check_server ARGS...: run the repo's scripts/check-server.sh. Any non-loopback plain-http request is sent
-# to the stub as a proxy, so it is recorded (and never leaves the machine).
+# check_server ARGS...: run the repo's scripts/check-server.sh (or $CHECK_SCRIPT, a copy's). Any non-loopback
+# plain-http request is sent to the stub as a proxy, so it is recorded (and never leaves the machine).
 check_server() {
     CHECK_OUT="$T/check.out"
     CHECK_ERR="$T/check.err"
     local start proxy="http://127.0.0.1:${STUB_PORT:-9}"
     start=$(date +%s)
     http_proxy=$proxy HTTP_PROXY=$proxy https_proxy=$proxy HTTPS_PROXY=$proxy no_proxy=127.0.0.1,localhost \
-        NO_PROXY=127.0.0.1,localhost with_timeout 60 "$REPO/scripts/check-server.sh" "$@" >"$CHECK_OUT" 2>"$CHECK_ERR"
+        NO_PROXY=127.0.0.1,localhost with_timeout 60 "${CHECK_SCRIPT:-$REPO/scripts/check-server.sh}" "$@" >"$CHECK_OUT" 2>"$CHECK_ERR"
     CHECK_RC=$?
     CHECK_SECS=$(($(date +%s) - start))
 }
@@ -402,11 +416,15 @@ ac_6() {
     sed -n '2,/^---$/p' "$f" | grep -Eq "^name:[[:space:]]*[\"']?bigbooks[\"']?[[:space:]]*$" ||
         fail "front matter lacks 'name: bigbooks'"
     headings=$(grep -E '^## ' "$f" | sed -e 's/^## //' -e 's/[[:space:]]*$//')
+    # The third spec's B1: nine sections, three of them new.
     expected="Ground rules
 Month-end review
 Budget check
+Build a budget
 Debt payoff
 Compare scenarios
+Reconcile an account
+Clean up duplicates
 When a call is refused"
     [ "$headings" = "$expected" ] || fail "## headings are: $(printf '%s' "$headings" | tr '\n' '|')"
     for name in get_acting_party set_acting_party get_party_members get_month_end_projection get_budget_performance \
@@ -1182,8 +1200,9 @@ s2_ac_1() {
     base_has || return
     base_file .claude-plugin/plugin.json "$T/base-plugin.json" || return
     base_file listing/listing.json "$T/base-listing.json" || return
-    jtrue "$REPO/$P_PLUGIN" 'del(.supportUrl) == ($b[0] | del(.supportUrl))' --slurpfile b "$T/base-plugin.json" ||
-        fail "$P_PLUGIN differs from $BASE_COMMIT's .claude-plugin/plugin.json beyond supportUrl: $(json_diff "$T/base-plugin.json" "$REPO/$P_PLUGIN" 'del(.supportUrl)')"
+    # The third spec (B3.1): version is exempt, so the suite passes at any release.
+    jtrue "$REPO/$P_PLUGIN" 'del(.supportUrl, .version) == ($b[0] | del(.supportUrl, .version))' --slurpfile b "$T/base-plugin.json" ||
+        fail "$P_PLUGIN differs from $BASE_COMMIT's .claude-plugin/plugin.json beyond supportUrl and version: $(json_diff "$T/base-plugin.json" "$REPO/$P_PLUGIN" 'del(.supportUrl, .version)')"
     jtrue "$REPO/listing/listing.json" 'del(.supportUrl) == ($b[0] | del(.supportUrl))' --slurpfile b "$T/base-listing.json" ||
         fail "listing/listing.json differs from $BASE_COMMIT's beyond supportUrl: $(json_diff "$T/base-listing.json" "$REPO/listing/listing.json" 'del(.supportUrl)')"
     jtrue "$REPO/listing/listing.json" '.supportEmail == $b[0].supportEmail' --slurpfile b "$T/base-listing.json" ||
@@ -1211,9 +1230,10 @@ s2_ac_3() {
     fresh p || return
     build "$COPY" --allow-missing-demo
     expect_build_ok "pristine build"
-    [ "$(tail -n 1 "$BUILD_OUT")" = "BUILT dist/bigbooks-openai-1.0.0.zip" ] || fail "last stdout line is '$(tail -n 1 "$BUILD_OUT")'"
-    zip=$(zip_of "$COPY" 1.0.0)
-    [ -f "$zip" ] || { fail "no dist/bigbooks-openai-1.0.0.zip"; return; }
+    # The third spec (B3.1): the checkout's version, not 1.0.0.
+    [ "$(tail -n 1 "$BUILD_OUT")" = "BUILT dist/bigbooks-openai-$VERSION.zip" ] || fail "last stdout line is '$(tail -n 1 "$BUILD_OUT")'"
+    zip=$(zip_of "$COPY" "$VERSION")
+    [ -f "$zip" ] || { fail "no dist/bigbooks-openai-$VERSION.zip"; return; }
     entries=$(unzip -Z1 "$zip" | LC_ALL=C sort | tr '\n' ' ')
     [ "$entries" = "assets/icon.png mcp.json plugin.json skills/bigbooks/SKILL.md " ] || fail "ZIP entries are: $entries"
     unzip -p "$zip" plugin.json >"$p" 2>/dev/null
@@ -1222,14 +1242,17 @@ s2_ac_3() {
     build "$BASE" --allow-missing-demo
     bzip=$(zip_of "$BASE" 1.0.0)
     [ -f "$bzip" ] || { fail "setup: the $BASE_COMMIT tree built no ZIP (exit $BUILD_RC, stderr: $(snippet "$BUILD_ERR"))"; return; }
-    for e in mcp.json skills/bigbooks/SKILL.md assets/icon.png; do
+    for e in mcp.json assets/icon.png; do
         unzip -p "$zip" "$e" >"$T/new-member" 2>/dev/null
         unzip -p "$bzip" "$e" >"$T/base-member" 2>/dev/null
         [ -s "$T/new-member" ] && cmp -s "$T/new-member" "$T/base-member" || fail "ZIP member $e is not byte-identical to the $BASE_COMMIT build's"
     done
+    # The third spec (B3.1): SKILL.md is the checkout's, no longer $BASE_COMMIT's.
+    unzip -p "$zip" skills/bigbooks/SKILL.md >"$T/new-member" 2>/dev/null
+    [ -s "$T/new-member" ] && cmp -s "$T/new-member" "$COPY/$P_SKILL" || fail "ZIP member skills/bigbooks/SKILL.md is not byte-identical to the checkout's"
     unzip -p "$bzip" plugin.json >"$bp" 2>/dev/null
-    jtrue "$p" 'del(.extensions["com.openai"].interface.supportURL) == ($b[0] | del(.extensions["com.openai"].interface.supportURL))' --slurpfile b "$bp" ||
-        fail "the ZIP's plugin.json differs from the $BASE_COMMIT build's beyond supportURL: $(json_diff "$bp" "$p" 'del(.extensions["com.openai"].interface.supportURL)')"
+    jtrue "$p" 'del(.extensions["com.openai"].interface.supportURL, .version) == ($b[0] | del(.extensions["com.openai"].interface.supportURL, .version))' --slurpfile b "$bp" ||
+        fail "the ZIP's plugin.json differs from the $BASE_COMMIT build's beyond supportURL and version: $(json_diff "$bp" "$p" 'del(.extensions["com.openai"].interface.supportURL, .version)')"
 }
 
 s2_ac_4() {
@@ -1515,7 +1538,7 @@ s2_ac_16() {
     local f
     require_files "$REPO" "$P_ICON" "$P_SKILL" LICENSE "$P_LICENSE" "$P_MCP" || return
     [ "$(sha256 "$REPO/$P_ICON")" = "$ICON_SHA256" ] || fail "$P_ICON SHA-256 is $(sha256 "$REPO/$P_ICON")"
-    [ "$(sha256 "$REPO/$P_SKILL")" = "$SKILL_SHA256" ] || fail "$P_SKILL SHA-256 is $(sha256 "$REPO/$P_SKILL")"
+    # The third spec (B3.5, D8) dropped the SKILL.md SHA-256 pin; S3-AC-15 to S3-AC-21 check its content.
     for f in LICENSE "$P_LICENSE"; do
         [ "$(sha256 "$REPO/$f")" = "$LICENSE_SHA256" ] || fail "$f SHA-256 is $(sha256 "$REPO/$f")"
     done
@@ -1752,6 +1775,323 @@ s2_ac_26() {
     done
 }
 
+# ---- S3-*: third spec (2026-12-06, workflow-only skill and routing guidance on the server, big-books#760) ---
+#
+# The third spec's AC-14 to AC-29 are its bigbooks-plugin criteria; here they are S3-AC-<n>. Its AC-1 to AC-13 and
+# AC-31 are big-books tests, and AC-30 is a manual staging probe. The SKILL.md content checks are in
+# tests/fixtures/skill_checks.py.
+
+# The bigbooks-plugin tree the third spec was written against.
+S3_BASE_COMMIT=2f9bea1
+SKILL_CHECKS="$TESTS_DIR/fixtures/skill_checks.py"
+S3_DESCRIPTION="Use when the user wants to work through a multi-step job in their BigBooks books: a month-end review, a budget check, building a budget, debt payoff, comparing scenarios, reconciling an account with its bank or brokerage, or cleaning up duplicate transactions. Covers choosing whose books are acting, reading before writing, and what to do when a call is refused."
+# The names S3-AC-17 requires SKILL.md to name (backticked).
+S3_REQUIRED_TOOLS="get_acting_party set_acting_party get_party_members get_month_end_projection get_budget_performance
+plan_debt_payoff compare_scenarios autofill_budgets save_category_budget search_budget_categories search_accounts
+reconcile_bank_account link_bank_transaction reconcile_investment_account link_investment_transaction
+find_duplicate_journals merge_journals check_transfer_pairs repair_transfer_pairs"
+
+s3_base_has() {
+    git -C "$REPO" cat-file -e "$S3_BASE_COMMIT^{commit}" 2>/dev/null ||
+        { fail "setup: commit $S3_BASE_COMMIT is not in this clone (shallow? CI needs actions/checkout with fetch-depth: 0)"; return 1; }
+}
+
+# skill_check CHECK ARGS...: run one check of skill_checks.py; each line it prints is a failure.
+skill_check() {
+    local m
+    python3 "$SKILL_CHECKS" "$@" >"$T/skill-check.out" 2>"$T/skill-check.err" ||
+        { fail "setup: skill_checks.py $1 exited non-zero: $(snippet "$T/skill-check.err")"; return; }
+    while IFS= read -r m; do fail "$m"; done <"$T/skill-check.out"
+}
+
+# expect_build_rule LABEL RULE [NAME]: a non-zero exit and an "ERROR RULE:" stderr line, naming NAME as a whole word.
+expect_build_rule() {
+    local label=$1 rule=$2
+    [ "$BUILD_RC" != 0 ] || fail "$label: expected a non-zero exit, got 0 (the build passed)"
+    if [ $# -ge 3 ]; then
+        grep -E "^ERROR $rule:" "$BUILD_ERR" 2>/dev/null | grep -Eq "(^|[^A-Za-z0-9_])$3([^A-Za-z0-9_]|\$)" ||
+            fail "$label: no stderr line starting 'ERROR $rule:' naming $3 (stderr: $(snippet "$BUILD_ERR"))"
+    else
+        has_line "$BUILD_ERR" "ERROR $rule:" || fail "$label: no stderr line starting 'ERROR $rule:' (stderr: $(snippet "$BUILD_ERR"))"
+    fi
+}
+
+# append_skill_line DIR LINE: LINE appended to the copy's SKILL.md as a line of its own.
+append_skill_line() { printf '\n%s\n' "$2" >>"$1/$P_SKILL"; }
+
+s3_ac_14() {
+    local f="$REPO/listing/tools-referenced.txt"
+    require_files "$REPO" listing/tools-referenced.txt || return
+    printf '%s\n' "$REFERENCED_TOOLS" >"$T/expected.txt"
+    cmp -s "$T/expected.txt" "$f" ||
+        fail "listing/tools-referenced.txt is not the 30 lines of B2: $(diff "$T/expected.txt" "$f" | head -c 600 | tr '\n' '|')"
+    LC_ALL=C sort -u "$f" | cmp -s - "$f" || fail "LC_ALL=C sort -u of listing/tools-referenced.txt differs from the file"
+    [ "$(wc -l <"$f" | tr -d ' ')" = 30 ] || fail "listing/tools-referenced.txt has $(wc -l <"$f" | tr -d ' ') lines, expected 30"
+    grep -q "$(printf '\r')" "$f" && fail "listing/tools-referenced.txt contains a carriage return"
+}
+
+s3_ac_15() {
+    require_files "$REPO" "$P_SKILL" || return
+    skill_check front "$REPO/$P_SKILL" "$S3_DESCRIPTION"
+}
+
+s3_ac_16() {
+    require_files "$REPO" "$P_SKILL" || return
+    skill_check headings "$REPO/$P_SKILL"
+}
+
+s3_ac_17() {
+    require_files "$REPO" "$P_SKILL" || return
+    printf '%s\n' "$REFERENCED_TOOLS" >"$T/listed.txt"
+    printf '%s\n' $S3_REQUIRED_TOOLS >"$T/required.txt"
+    skill_check tokens "$REPO/$P_SKILL" "$T/listed.txt" "$T/required.txt"
+}
+
+s3_ac_18() {
+    require_files "$REPO" "$P_SKILL" || return
+    skill_check reconcile "$REPO/$P_SKILL"
+}
+
+s3_ac_19() {
+    require_files "$REPO" "$P_SKILL" || return
+    skill_check duplicates "$REPO/$P_SKILL"
+}
+
+s3_ac_20() {
+    require_files "$REPO" "$P_SKILL" || return
+    skill_check budget "$REPO/$P_SKILL"
+}
+
+s3_ac_21() {
+    require_files "$REPO" "$P_SKILL" || return
+    s3_base_has || return
+    git -C "$REPO" show "$S3_BASE_COMMIT:$P_SKILL" >"$T/base-skill.md" 2>"$T/base-show.err" ||
+        { fail "setup: git show $S3_BASE_COMMIT:$P_SKILL failed: $(snippet "$T/base-show.err")"; return; }
+    skill_check unchanged "$REPO/$P_SKILL" "$T/base-skill.md"
+}
+
+s3_ac_22() {
+    local version zip
+    fresh p || return
+    version=$(jq -r .version "$COPY/$P_PLUGIN")
+    build "$COPY" --allow-missing-demo
+    [ "$BUILD_RC" = 0 ] || fail "pristine build: expected exit 0, got $BUILD_RC (stderr: $(snippet "$BUILD_ERR"))"
+    [ "$(tail -n 1 "$BUILD_OUT")" = "BUILT dist/bigbooks-openai-$version.zip" ] ||
+        fail "last stdout line is '$(tail -n 1 "$BUILD_OUT")', expected 'BUILT dist/bigbooks-openai-$version.zip'"
+    zip=$(zip_of "$COPY" "$version")
+    [ -f "$zip" ] || { fail "no dist/bigbooks-openai-$version.zip"; return; }
+    unzip -p "$zip" skills/bigbooks/SKILL.md >"$T/zip-skill.md" 2>/dev/null
+    [ -s "$T/zip-skill.md" ] && cmp -s "$T/zip-skill.md" "$REPO/$P_SKILL" ||
+        fail "the ZIP's skills/bigbooks/SKILL.md is not byte-identical to the checkout's"
+}
+
+s3_ac_23() {
+    local name f
+    # A backticked name the list does not hold fails the build, with or without an underscore; calculate is a
+    # published tool, which does not exempt it.
+    for name in calculate nosuchtool no_such_tool; do
+        fresh "unlisted-$name" || return
+        append_skill_line "$COPY" "Use \`$name\` for sums."
+        build "$COPY" --allow-missing-demo
+        expect_build_rule "\`$name\` appended, not listed" TOOLS-REFERENCED "$name"
+    done
+    fresh listed || return
+    append_skill_line "$COPY" 'Use `calculate` for sums.'
+    f="$COPY/listing/tools-referenced.txt"
+    { cat "$f"; printf 'calculate\n'; } | LC_ALL=C sort >"$f.tmp" && mv "$f.tmp" "$f"
+    build "$COPY" --allow-missing-demo
+    [ "$BUILD_RC" = 0 ] || fail "\`calculate\` appended and listed: expected exit 0, got $BUILD_RC (stderr: $(snippet "$BUILD_ERR"))"
+    fresh camel || return
+    append_skill_line "$COPY" 'Read `likelyMatches` first, and fold a `DOUBLE_BOOKED` group.'
+    build "$COPY" --allow-missing-demo
+    [ "$BUILD_RC" = 0 ] || fail "\`likelyMatches\` and \`DOUBLE_BOOKED\` appended: expected exit 0, got $BUILD_RC (stderr: $(snippet "$BUILD_ERR"))"
+}
+
+# swap_headings FILE A B: the "## A" and "## B" heading lines trade places (their sections' text stays put).
+swap_headings() {
+    python3 -c '
+import sys
+p, a, b = sys.argv[1], "## " + sys.argv[2], "## " + sys.argv[3]
+lines = open(p).read().split("\n")
+ia = [i for i, l in enumerate(lines) if l.rstrip() == a]
+ib = [i for i, l in enumerate(lines) if l.rstrip() == b]
+if not ia or not ib:
+    sys.exit("no heading line %r or %r" % (a, b))
+lines[ia[0]], lines[ib[0]] = lines[ib[0]], lines[ia[0]]
+open(p, "w").write("\n".join(lines))
+' "$@"
+}
+
+s3_ac_24() {
+    local pair
+    fresh removed || return
+    grep -q '^## Reconcile an account[[:space:]]*$' "$COPY/$P_SKILL" ||
+        fail "SKILL.md has no '## Reconcile an account' heading yet, so removing it changes nothing"
+    grep -v '^## Reconcile an account[[:space:]]*$' "$COPY/$P_SKILL" >"$T/skill" && mv "$T/skill" "$COPY/$P_SKILL"
+    build "$COPY" --allow-missing-demo
+    expect_build_rule "'## Reconcile an account' removed" SKILL-SECTIONS
+    for pair in "Reconcile an account|Clean up duplicates" "Month-end review|Budget check"; do
+        fresh "swap$(printf '%s' "$pair" | tr -dc 'a-z')" || return
+        swap_headings "$COPY/$P_SKILL" "${pair%%|*}" "${pair#*|}" 2>"$T/swap.err" ||
+            fail "setup: could not swap '${pair%%|*}' and '${pair#*|}': $(snippet "$T/swap.err")"
+        build "$COPY" --allow-missing-demo
+        expect_build_rule "'${pair%%|*}' and '${pair#*|}' swapped" SKILL-SECTIONS
+    done
+    fresh whatyoucando || return
+    append_skill_line "$COPY" '## What you can do'
+    build "$COPY" --allow-missing-demo
+    expect_build_rule "'## What you can do' added" SKILL-SECTIONS
+}
+
+# s3_clone NAME VERSION: a git clone of the checkout (full history, so the base commits are there) whose main holds
+# the checkout's files (tracked plus untracked, non-ignored; work not yet committed included) with plugin.json's
+# version set to VERSION and committed (sets CLONE).
+s3_clone() {
+    local d="$T/$1" f
+    (
+        git clone -q --no-hardlinks "$REPO" "$d" &&
+            cd "$d" &&
+            git checkout -q -B main &&
+            git config user.name "Plugin Tests" &&
+            git config user.email "tests@example.invalid" &&
+            git config commit.gpgsign false &&
+            git config tag.gpgSign false &&
+            git rm -rq --cached . && git ls-files -co --exclude-standard -z | xargs -0 rm -f
+    ) >"$T/$1.clone.log" 2>&1 || { fail "setup: could not clone the checkout: $(snippet "$T/$1.clone.log")"; return 1; }
+    (cd "$REPO" && git ls-files -co --exclude-standard -z) >"$T/.files-$1"
+    while IFS= read -r -d '' f; do
+        [ -f "$REPO/$f" ] || continue
+        mkdir -p "$d/$(dirname "$f")"
+        cp -p "$REPO/$f" "$d/$f"
+    done <"$T/.files-$1"
+    sed -E "s/^([[:space:]]*\"version\":[[:space:]]*\")[^\"]*(\")/\\1$2\\2/" "$d/$P_PLUGIN" >"$d/$P_PLUGIN.tmp" &&
+        mv "$d/$P_PLUGIN.tmp" "$d/$P_PLUGIN"
+    [ "$(jq -r .version "$d/$P_PLUGIN" 2>/dev/null)" = "$2" ] || { fail "setup: could not set the clone's version to $2"; return 1; }
+    (cd "$d" && git add -A && git commit -q -m "fixture: the checkout at version $2") >"$T/$1.commit.log" 2>&1 ||
+        { fail "setup: could not commit the clone: $(snippet "$T/$1.commit.log")"; return 1; }
+    CLONE=$d
+}
+
+# suite_ids FILE: the ids FILE's runner runs, less this test and S2-AC-26 (each runs the suite itself).
+suite_ids() { grep -E '^run_test ' "$1" | cut -d' ' -f2 | grep -vx -e 'S3-AC-25' -e 'S2-AC-26'; }
+
+# expect_suite_passed LABEL RC OUT: the run exited 0 and its summary line says 0 failed.
+expect_suite_passed() {
+    [ "$2" = 0 ] || fail "$1: tests/run.sh exited $2 (failed:$(grep -E '^not ok ' "$3" | cut -d' ' -f3 | tr '\n' ' '))"
+    grep -Eq '^[0-9]+ tests, [0-9]+ passed, 0 failed$' "$3" || fail "$1: no '<n> tests, <n> passed, 0 failed' line (last line: $(tail -n 1 "$3"))"
+}
+
+s3_ac_25() {
+    local v pids="" pid id ids all=1
+    # Version 1.0.1 and 2.3.4, each in its own clone, run side by side.
+    for v in 1.0.1 2.3.4; do
+        s3_clone "v$v" "$v" || return
+        ("$CLONE/tests/run.sh" $(suite_ids "$CLONE/tests/run.sh") >"$T/run-$v.out" 2>&1; echo $? >"$T/run-$v.rc") &
+        pids="$pids $!"
+    done
+    for pid in $pids; do wait "$pid"; done
+    for v in 1.0.1 2.3.4; do
+        expect_suite_passed "version $v" "$(cat "$T/run-$v.rc" 2>/dev/null)" "$T/run-$v.out"
+    done
+    # The unmodified checkout: this run's results when every other test ran in it, else a child run.
+    ids=$(suite_ids "$TESTS_DIR/run.sh")
+    for id in $ids; do grep -qE "^(ok|not ok) $id " "$RESULTS" 2>/dev/null || all=0; done
+    if [ "$all" = 0 ]; then
+        "$TESTS_DIR/run.sh" $ids >"$T/run-checkout.out" 2>&1
+        expect_suite_passed "unmodified checkout" "$?" "$T/run-checkout.out"
+    else
+        for id in $ids; do grep -qE "^ok $id " "$RESULTS" || fail "unmodified checkout: $id failed in this run"; done
+    fi
+}
+
+s3_ac_26() {
+    release_repo s3release 1.0.0 "https://example.com/demo.mp4" || return
+    release 1.0.1
+    [ "$RELEASE_RC" = 0 ] || fail "release.sh 1.0.1: expected exit 0, got $RELEASE_RC (stderr: $(snippet "$T/release.err"))"
+    [ "$(version_of)" = "1.0.1" ] || fail "release.sh 1.0.1: plugin.json version is $(version_of)"
+    [ -n "$(git -C "$RR" rev-parse -q --verify refs/tags/v1.0.1)" ] || fail "release.sh 1.0.1: no tag v1.0.1"
+    [ -f "$RR/dist/bigbooks-openai-1.0.1.zip" ] || fail "release.sh 1.0.1: no dist/bigbooks-openai-1.0.1.zip"
+}
+
+# stub_tool_names FILE: every tool name the running stub's tools/list publishes (all pages), one per line.
+stub_tool_names() {
+    local out=$1 cursor="" page=0 req
+    : >"$out"
+    curl -s --noproxy '*' -o "$T/init.json" -H 'Authorization: Bearer tok-123' -H 'Content-Type: application/json' \
+        -H 'Accept: application/json, text/event-stream' \
+        --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"tests","version":"0"}}}' \
+        "$STUB_URL" || { fail "setup: initialize against the stub failed"; return 1; }
+    while :; do
+        page=$((page + 1))
+        if [ -n "$cursor" ]; then
+            req=$(jq -cn --arg c "$cursor" --argjson id $((page + 1)) '{jsonrpc: "2.0", id: $id, method: "tools/list", params: {cursor: $c}}')
+        else
+            req='{"jsonrpc":"2.0","id":2,"method":"tools/list"}'
+        fi
+        curl -s --noproxy '*' -o "$T/page.json" -H 'Authorization: Bearer tok-123' -H "Mcp-Session-Id: $STUB_SESSION_ID" \
+            -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' --data "$req" "$STUB_URL" ||
+            { fail "setup: tools/list against the stub failed"; return 1; }
+        jq -r '.result.tools[].name' "$T/page.json" >>"$out" 2>/dev/null || { fail "setup: tools/list page $page: $(snippet "$T/page.json")"; return 1; }
+        cursor=$(jq -r '.result.nextCursor // empty' "$T/page.json")
+        [ -n "$cursor" ] && [ "$page" -lt 20 ] || break
+    done
+}
+
+s3_ac_27() {
+    local name others
+    require_files "$REPO" tests/stub_server.py || return
+    grep -qF "tools-referenced" "$TESTS_DIR/stub_server.py" && fail "tests/stub_server.py contains 'tools-referenced'"
+    start_stub "" || return
+    stub_tool_names "$T/published.txt" || return
+    for name in $REFERENCED_TOOLS; do
+        grep -qxF "$name" "$T/published.txt" || fail "the stub does not publish $name"
+    done
+    printf '%s\n' "$REFERENCED_TOOLS" >"$T/b2.txt"
+    others=$(grep -vxF -f "$T/b2.txt" "$T/published.txt" | tr '\n' ' ')
+    [ -n "$others" ] || fail "the stub publishes no tool outside the 30 names of B2"
+    stop_stub
+}
+
+s3_ac_28() {
+    local tokens="$T/token" f
+    need_check_server || return
+    printf 'tok-123\n' >"$tokens"
+    start_stub "" || return
+    check_server "$STUB_URL" --token-file "$tokens"
+    expect_status C13 PASS
+    fresh typo || return
+    f="$COPY/listing/tools-referenced.txt"
+    grep -qxF reconcile_bank_account "$f" ||
+        fail "listing/tools-referenced.txt has no reconcile_bank_account line to misspell"
+    sed 's/^reconcile_bank_account$/reconcile_bank_acount/' "$f" | LC_ALL=C sort >"$f.tmp" && mv "$f.tmp" "$f"
+    CHECK_SCRIPT="$COPY/scripts/check-server.sh"
+    check_server "$STUB_URL" --token-file "$tokens"
+    CHECK_SCRIPT=""
+    expect_status C13 FAIL reconcile_bank_acount
+    stop_stub
+}
+
+s3_ac_29() {
+    local f v
+    s3_base_has || return
+    for f in listing/listing.json listing/openai-review.json listing/forbidden-terms.txt README.md "$P_README" \
+        "$P_ICON" LICENSE "$P_LICENSE" "$P_MCP" .claude-plugin/marketplace.json; do
+        git -C "$REPO" show "$S3_BASE_COMMIT:$f" >"$T/base-file" 2>/dev/null || { fail "setup: git show $S3_BASE_COMMIT:$f failed"; continue; }
+        cmp -s "$T/base-file" "$REPO/$f" || fail "$f is not byte-identical to $S3_BASE_COMMIT's"
+    done
+    # plugin.json: byte-identical, its version string aside (a release moves it, and S3-AC-25 has the suite pass at
+    # any version; neither PR of the third spec changes it, D5).
+    v=$(jq -r .version "$REPO/$P_PLUGIN" 2>/dev/null)
+    git -C "$REPO" show "$S3_BASE_COMMIT:$P_PLUGIN" 2>/dev/null |
+        sed -E "s/^([[:space:]]*\"version\":[[:space:]]*\")[^\"]*(\")/\\1$v\\2/" >"$T/base-plugin.json"
+    cmp -s "$T/base-plugin.json" "$REPO/$P_PLUGIN" ||
+        fail "$P_PLUGIN is not byte-identical to $S3_BASE_COMMIT's beyond its version: $(diff "$T/base-plugin.json" "$REPO/$P_PLUGIN" | head -c 400 | tr '\n' '|')"
+    # No forbidden term where COPY-FORBIDDEN looks: a pristine build reports none.
+    fresh p || return
+    build "$COPY" --allow-missing-demo
+    has_line "$BUILD_ERR" "ERROR COPY-FORBIDDEN:" && fail "the pristine build reports COPY-FORBIDDEN: $(grep '^ERROR COPY-FORBIDDEN:' "$BUILD_ERR" | tr '\n' '|')"
+}
+
 # ---- runner ------------------------------------------------------------------------------------------
 
 SELECTED=" $* "
@@ -1857,6 +2197,22 @@ run_test S2-AC-24 "local-marketplace.sh writes the plugins/bigbooks layout" s2_a
 run_test S2-AC-25 "release.sh bumps plugins/bigbooks/.claude-plugin/plugin.json" s2_ac_25
 run_test S2-AC-27 "no forbidden terms or secrets on the new tree" s2_ac_27
 run_test S2-AC-28 "ci.yml: triggers, both validate commands" s2_ac_28
+run_test S3-AC-14 "listing/tools-referenced.txt is the 30 names of B2" s3_ac_14
+run_test S3-AC-15 "SKILL.md front matter: name, B1 description; at most 300 lines" s3_ac_15
+run_test S3-AC-16 "SKILL.md: the nine headings of B1, no 'What you can do'" s3_ac_16
+run_test S3-AC-17 "SKILL.md: backticked tool names within the 30, the required ones present" s3_ac_17
+run_test S3-AC-18 "SKILL.md: Reconcile an account, bank and brokerage apart" s3_ac_18
+run_test S3-AC-19 "SKILL.md: Clean up duplicates, the three kinds" s3_ac_19
+run_test S3-AC-20 "SKILL.md: Build a budget" s3_ac_20
+run_test S3-AC-21 "SKILL.md: unchanged sections as in 2f9bea1" s3_ac_21
+run_test S3-AC-22 "build: pristine checkout at its own version" s3_ac_22
+run_test S3-AC-23 "build: TOOLS-REFERENCED covers single-word names" s3_ac_23
+run_test S3-AC-24 "build: SKILL-SECTIONS expects the nine headings" s3_ac_24
+run_test S3-AC-26 "release.sh 1.0.1 without --push" s3_ac_26
+run_test S3-AC-27 "stub_server.py keeps its own list: the 30 plus others" s3_ac_27
+run_test S3-AC-28 "check-server: C13 names a misspelled listed tool" s3_ac_28
+run_test S3-AC-29 "listing copy, manifests, READMEs, icon, LICENSE as in 2f9bea1" s3_ac_29
+run_test S3-AC-25 "the suite passes at versions 1.0.1 and 2.3.4 and unmodified (second to last)" s3_ac_25
 run_test S2-AC-26 "the whole suite passes, every id kept (last)" s2_ac_26
 
 echo
