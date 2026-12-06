@@ -294,12 +294,15 @@ if [ -f "$SKILL" ]; then
     fi
     HEADINGS=$(grep -E '^## ' "$SKILL" | sed -e 's/^## //' -e 's/[[:space:]]*$//')
     EXPECTED="Ground rules
+What you can do
 Month-end review
 Budget check
 Debt payoff
 Compare scenarios
+Reconcile an account
+Clean up transactions
 When a call is refused"
-    [ "$HEADINGS" = "$EXPECTED" ] || err SKILL-SECTIONS "$SKILL ## headings must be, in order: Ground rules, Month-end review, Budget check, Debt payoff, Compare scenarios, When a call is refused"
+    [ "$HEADINGS" = "$EXPECTED" ] || err SKILL-SECTIONS "$SKILL ## headings must be, in order: Ground rules, What you can do, Month-end review, Budget check, Debt payoff, Compare scenarios, Reconcile an account, Clean up transactions, When a call is refused"
     LINES=$(wc -l <"$SKILL" | tr -d ' ')
     [ "$LINES" -le 300 ] || err SKILL-SECTIONS "$SKILL has $LINES lines, limit 300"
 else

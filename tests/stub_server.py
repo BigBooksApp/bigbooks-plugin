@@ -48,14 +48,10 @@ MCP_SUFFIX = "/v1/mcp/message"
 PRM_MARKER = "/.well-known/oauth-protected-resource"
 CHALLENGE_SUFFIX = "/.well-known/openai-apps-challenge"
 
-# The 19 names of the spec's A.5 plus a few other published tools, so the list is not just the expected set.
-REFERENCED = [
-    "compare_scenarios", "find_unusual_journals", "get_account_balances", "get_acting_party", "get_balance_sheet",
-    "get_budget_performance", "get_cash_forecast", "get_income_statement", "get_liability_statistics",
-    "get_month_end_projection", "get_party_members", "get_pending_entries", "get_upcoming_bills", "list_scenarios",
-    "plan_debt_payoff", "run_scenario", "search_accounts", "search_journals", "set_acting_party",
-]
-OTHERS = ["get_accounts", "get_journal", "create_simple_journal", "calculate", "get_party_managers"]
+# The tools listing/tools-referenced.txt names, plus a few other published tools, so the list is not just the expected set.
+with open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "listing", "tools-referenced.txt")) as f:
+    REFERENCED = [line.strip() for line in f if line.strip()]
+OTHERS = [n for n in ["get_accounts", "get_journal", "create_simple_journal", "calculate", "get_party_managers"] if n not in REFERENCED]
 
 LOCK = threading.Lock()
 

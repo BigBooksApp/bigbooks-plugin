@@ -4,7 +4,7 @@
   "developerName": "BigBooks",
   "shortDescription": "Your books, budgets and plans",
   "tagline": "Ask about your accounts, spending, budgets and financial plans, and keep your books up to date.",
-  "longDescription": "BigBooks keeps your accounts, transactions, budgets and financial plans in one set of books, and this plugin lets you work with them in conversation.\n\nAsk how you are doing against your budget, see what is still pending, review a month before you close it, spot journals that look unusual, and check which bills are coming up. Compare debt payoff options, run a scenario and see the cash forecast it produces. If you manage books for more than one person or household, you choose whose books you are working on, and you are told which ones are active.\n\nYou can also keep your books up to date: look up an account, record or correct a transaction, and review the result before you rely on it.\n\nBigBooks records and plans; it never touches your money. You need a BigBooks account to use it; you sign in once when you add it.",
+  "longDescription": "BigBooks keeps your accounts, transactions, budgets and financial plans in one set of books, and this plugin lets you work with them in conversation.\n\nAsk how you are doing against your budget, see what is still pending, review a month before you close it, spot journals that look unusual, and check which bills are coming up. Reconcile an account with your bank or brokerage, clean up duplicates, keep an eye on subscriptions and price increases, and see your income statement, balance sheet and spending trends. Compare debt payoff options, run a scenario and see the cash forecast it produces. If you manage books for more than one person or household, you choose whose books you are working on, and you are told which ones are active.\n\nYou can also keep your books up to date: look up an account, record or correct a transaction, and review the result before you rely on it.\n\nBigBooks records and plans; it never touches your money. You need a BigBooks account to use it; you sign in once when you add it.",
   "categories": [
     "Finance",
     "Productivity"
@@ -12,13 +12,21 @@
   "openaiCategory": "Finance",
   "capabilities": [
     "Check balances across your accounts",
+    "Search, record and correct transactions",
+    "Reconcile your books with your bank or brokerage",
+    "Find duplicate, unusual or pending transactions",
+    "Review investment holdings and trades",
+    "See your income statement, balance sheet and net worth",
+    "Track spending and income trends by category or merchant",
     "Review spending against your budget",
+    "Set and fill in budgets",
     "Run a month-end review of your books",
-    "Find unusual or pending transactions",
+    "Track subscriptions and spot price increases",
     "See upcoming bills",
+    "Forecast cash flow, with what-ifs",
     "Compare debt payoff options",
-    "Run and compare financial scenarios",
-    "Forecast cash flow"
+    "Run and compare long-range financial scenarios",
+    "Read your documents and save reports"
   ],
   "defaultPrompts": [
     "How did I do against my budget this month?",

@@ -29,7 +29,7 @@ TMPROOT=$(cd "$TMPROOT" && pwd -P)
 PROD_MCP_URL="https://api.bigbooks.app/v1/mcp/message"
 STAGING_MCP_URL="https://staging.bigbooks.app/api/v1/mcp/message"
 ICON_SHA256="82c452e9b27819afad8636f579a802941b17e93adcc33f7d197463462769cf73"
-SKILL_SHA256="d9517c553453eb402535ef29b7e1d2d0c268804c2207bd3e9eb5d4d4927dbb76"
+SKILL_SHA256="1dfd5486f0eb8a643869d51e598b7e4dea55b3fb4029a4de46fdd098b7aa004d"
 LICENSE_SHA256="96187573fb306ac8dce56e9c6dedfd9fac5ee72341e66a0d8bb2e5d3a1714fb1"
 # The listing's support URL (second spec, W1) and the dead one it replaced.
 SUPPORT_URL="https://github.com/BigBooksApp/bigbooks-plugin/issues"
@@ -41,25 +41,105 @@ STUB_SESSION_ID="stub-session-5d1c"
 PEM_MARKER='-----BEG''IN'
 JWT_BEARER='Bearer e''y'
 
-REFERENCED_TOOLS="compare_scenarios
+REFERENCED_TOOLS="adjust_balance
+archive_account
+archive_journal
+audit_subscriptions
+autofill_budgets
+check_transfer_pairs
+compare_scenarios
+copy_scenario
+create_account
+create_document
+create_simple_journal
+declare_recurrence
+delete_budget
+delete_planned_transaction
+delete_planning_person
+delete_scenario
+find_duplicate_journals
 find_unusual_journals
+forecast_cash_what_if
+forget_fact
+get_account_activity_summary
 get_account_balances
+get_account_register
+get_account_statistics
+get_account_types
+get_accounts
 get_acting_party
+get_all_tags
+get_asset_statistics
 get_balance_sheet
+get_balance_sheets
+get_bank_connection_details
+get_bank_transactions
 get_budget_performance
 get_cash_forecast
+get_connected_bank_accounts
+get_equity_statistics
+get_expense_statistics
 get_income_statement
+get_investment_holdings
+get_investment_transactions
+get_journal
 get_liability_statistics
+get_merchant_statistics
 get_month_end_projection
+get_party_managers
 get_party_members
 get_pending_entries
+get_planning_assumptions
+get_problematic_bank_connections
+get_recurring_merchants
+get_revenue_statistics
+get_scenario_ledger
 get_upcoming_bills
+link_bank_transaction
+link_investment_transaction
+list_documents
+list_facts
+list_planned_transactions
+list_planning_persons
+list_recurrence_declarations
 list_scenarios
+merge_journals
+paginate_account_balances
+paginate_budget_amounts
+paginate_budget_categories
+paginate_cash_flows
+paginate_journals
+paginate_period_totals
 plan_debt_payoff
+read_document
+recategorize_journal
+recategorize_journals
+reconcile_bank_account
+reconcile_investment_account
+remember_fact
+repair_transfer_pairs
 run_scenario
+save_category_budget
+save_planned_transaction
+save_planning_assumptions
+save_planning_person
+save_scenario
 search_accounts
+search_bank_accounts
+search_budget_categories
+search_entries
+search_investment_transactions
 search_journals
-set_acting_party"
+search_journals_by_tag
+search_tags
+set_account_collateral
+set_acting_party
+simulate_scenario
+split_journal
+tag_journal
+update_merchant
+upsert_journal
+withdraw_recurrence_declaration"
 
 # The plugin folder (second spec, W3): everything a Claude install ships lives under plugins/bigbooks/.
 PLUGIN_DIR=plugins/bigbooks
@@ -403,10 +483,13 @@ ac_6() {
         fail "front matter lacks 'name: bigbooks'"
     headings=$(grep -E '^## ' "$f" | sed -e 's/^## //' -e 's/[[:space:]]*$//')
     expected="Ground rules
+What you can do
 Month-end review
 Budget check
 Debt payoff
 Compare scenarios
+Reconcile an account
+Clean up transactions
 When a call is refused"
     [ "$headings" = "$expected" ] || fail "## headings are: $(printf '%s' "$headings" | tr '\n' '|')"
     for name in get_acting_party set_acting_party get_party_members get_month_end_projection get_budget_performance \
@@ -1184,8 +1267,9 @@ s2_ac_1() {
     base_file listing/listing.json "$T/base-listing.json" || return
     jtrue "$REPO/$P_PLUGIN" 'del(.supportUrl) == ($b[0] | del(.supportUrl))' --slurpfile b "$T/base-plugin.json" ||
         fail "$P_PLUGIN differs from $BASE_COMMIT's .claude-plugin/plugin.json beyond supportUrl: $(json_diff "$T/base-plugin.json" "$REPO/$P_PLUGIN" 'del(.supportUrl)')"
-    jtrue "$REPO/listing/listing.json" 'del(.supportUrl) == ($b[0] | del(.supportUrl))' --slurpfile b "$T/base-listing.json" ||
-        fail "listing/listing.json differs from $BASE_COMMIT's beyond supportUrl: $(json_diff "$T/base-listing.json" "$REPO/listing/listing.json" 'del(.supportUrl)')"
+    # The capabilities and long description were widened to cover every tool group (1.1 copy); the rest stays as in 1.0.0.
+    jtrue "$REPO/listing/listing.json" 'del(.supportUrl, .longDescription, .capabilities) == ($b[0] | del(.supportUrl, .longDescription, .capabilities))' --slurpfile b "$T/base-listing.json" ||
+        fail "listing/listing.json differs from $BASE_COMMIT's beyond supportUrl, longDescription and capabilities: $(json_diff "$T/base-listing.json" "$REPO/listing/listing.json" 'del(.supportUrl, .longDescription, .capabilities)')"
     jtrue "$REPO/listing/listing.json" '.supportEmail == $b[0].supportEmail' --slurpfile b "$T/base-listing.json" ||
         fail "supportEmail changed"
 }
@@ -1222,14 +1306,15 @@ s2_ac_3() {
     build "$BASE" --allow-missing-demo
     bzip=$(zip_of "$BASE" 1.0.0)
     [ -f "$bzip" ] || { fail "setup: the $BASE_COMMIT tree built no ZIP (exit $BUILD_RC, stderr: $(snippet "$BUILD_ERR"))"; return; }
-    for e in mcp.json skills/bigbooks/SKILL.md assets/icon.png; do
+    # SKILL.md is pinned by SKILL_SHA256 (S2-AC-16) since it gained the full tool map.
+    for e in mcp.json assets/icon.png; do
         unzip -p "$zip" "$e" >"$T/new-member" 2>/dev/null
         unzip -p "$bzip" "$e" >"$T/base-member" 2>/dev/null
         [ -s "$T/new-member" ] && cmp -s "$T/new-member" "$T/base-member" || fail "ZIP member $e is not byte-identical to the $BASE_COMMIT build's"
     done
     unzip -p "$bzip" plugin.json >"$bp" 2>/dev/null
-    jtrue "$p" 'del(.extensions["com.openai"].interface.supportURL) == ($b[0] | del(.extensions["com.openai"].interface.supportURL))' --slurpfile b "$bp" ||
-        fail "the ZIP's plugin.json differs from the $BASE_COMMIT build's beyond supportURL: $(json_diff "$bp" "$p" 'del(.extensions["com.openai"].interface.supportURL)')"
+    jtrue "$p" 'del(.extensions["com.openai"].interface | .supportURL, .longDescription, .capabilities) == ($b[0] | del(.extensions["com.openai"].interface | .supportURL, .longDescription, .capabilities))' --slurpfile b "$bp" ||
+        fail "the ZIP's plugin.json differs from the $BASE_COMMIT build's beyond supportURL, longDescription and capabilities: $(json_diff "$bp" "$p" 'del(.extensions["com.openai"].interface | .supportURL, .longDescription, .capabilities)')"
 }
 
 s2_ac_4() {
