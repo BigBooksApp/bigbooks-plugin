@@ -27,20 +27,23 @@ BigBooks records and plans. It never moves money.
 
 ## Links
 
-- Support: https://www.bigbooks.app/support
+- Support: https://github.com/BigBooksApp/bigbooks-plugin/issues
 - Privacy policy: https://www.bigbooks.app/privacy
 - Terms of service: https://www.bigbooks.app/terms
 - Website: https://www.bigbooks.app
 
 ## For maintainers
 
-Everything in the listing is generated and checked from `listing/listing.json`.
+The plugin itself is the `plugins/bigbooks` folder: only the manifest, `.mcp.json`, the skill, the icon, a README and the
+license. `plugins/bigbooks/README.md` is this file up to the "For maintainers" heading, and `scripts/build.sh` fails when
+the two drift apart; edit them together. Everything in the listing is generated and checked from `listing/listing.json`.
 
 ```
 tests/run.sh                                   offline tests (bash, jq, zip, python3)
 scripts/build.sh [--allow-missing-demo]        validate, then build dist/bigbooks-openai-<version>.zip
 scripts/check-server.sh <mcp-url>              contract check against a live server
-scripts/local-marketplace.sh <mcp-url> <dir>   a copy of the plugin pointed at another server
+scripts/check-listing.sh [--listing <path>]    check that the listing's public URLs answer 200
+scripts/local-marketplace.sh <mcp-url> <dir>   a marketplace with the plugin pointed at another server
 scripts/release.sh <version> [--push]          bump the version, commit, tag
 ```
 

@@ -7,7 +7,7 @@
   "plugins": [
     {
       "name": "bigbooks",
-      "source": "./",
+      "source": "./plugins/bigbooks",
       "description": "Your books, budgets and plans"
     }
   ]

@@ -28,3 +28,10 @@ jobs:
           flag=""
           if [ "${{ matrix.name }}" = "prod" ] && [ "$EXPECT_OPENAI_CHALLENGE" = "true" ]; then flag="--expect-openai-challenge"; fi
           scripts/check-server.sh "${{ matrix.url }}" $flag
+
+  listing:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check the listing's URLs
+        run: scripts/check-listing.sh

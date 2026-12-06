@@ -9,7 +9,7 @@ set -u
 
 ROOT=$(cd "$(dirname "$0")/.." && pwd -P)
 cd "$ROOT" || exit 2
-PLUGIN=.claude-plugin/plugin.json
+PLUGIN=plugins/bigbooks/.claude-plugin/plugin.json
 
 VERSION=""
 PUSH=0

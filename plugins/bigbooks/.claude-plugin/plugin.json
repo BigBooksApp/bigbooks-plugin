@@ -10,7 +10,7 @@
   "keywords": ["bookkeeping", "personal-finance", "budgeting", "accounting"],
   "icon": "./assets/icon.png",
   "documentationUrl": "https://github.com/BigBooksApp/bigbooks-plugin#readme",
-  "supportUrl": "https://www.bigbooks.app/support",
+  "supportUrl": "https://github.com/BigBooksApp/bigbooks-plugin/issues",
   "privacyPolicyUrl": "https://www.bigbooks.app/privacy",
   "termsOfServiceUrl": "https://www.bigbooks.app/terms"
 }

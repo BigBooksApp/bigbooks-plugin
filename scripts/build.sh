@@ -23,15 +23,18 @@ for tool in jq zip; do
     command -v "$tool" >/dev/null 2>&1 || { echo "ERROR TOOLING: $tool not found" >&2; exit 2; }
 done
 
-PLUGIN=.claude-plugin/plugin.json
+PLUGIN_DIR=plugins/bigbooks
+PLUGIN=$PLUGIN_DIR/.claude-plugin/plugin.json
 MARKET=.claude-plugin/marketplace.json
-MCP=.mcp.json
+MCP=$PLUGIN_DIR/.mcp.json
 LISTING=listing/listing.json
 REVIEW=listing/openai-review.json
 TOOLS=listing/tools-referenced.txt
 TERMS=listing/forbidden-terms.txt
-SKILL=skills/bigbooks/SKILL.md
-ICON=assets/icon.png
+SKILL=$PLUGIN_DIR/skills/bigbooks/SKILL.md
+ICON=$PLUGIN_DIR/assets/icon.png
+README=README.md
+PLUGIN_README=$PLUGIN_DIR/README.md
 PROD_URL="https://api.bigbooks.app/v1/mcp/message"
 
 FAILED=0
@@ -56,6 +59,51 @@ while IFS= read -r f; do
 done <<EOF
 $JSON_FILES
 EOF
+
+# ---- plugin folder ----------------------------------------------------------------------------------------
+# PLUGIN-FILES: plugins/bigbooks holds exactly the six files an install may ship.
+if git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    FOLDER_FILES=$(git ls-files -co --exclude-standard "$PLUGIN_DIR")
+else
+    FOLDER_FILES=$(find "$PLUGIN_DIR" -type f 2>/dev/null | sed 's|^\./||')
+fi
+PRESENT=""
+while IFS= read -r f; do
+    [ -n "$f" ] && [ -f "$f" ] && PRESENT="$PRESENT$f
+"
+done <<EOF
+$FOLDER_FILES
+EOF
+EXPECTED_FILES=".claude-plugin/plugin.json .mcp.json LICENSE README.md assets/icon.png skills/bigbooks/SKILL.md"
+for rel in $EXPECTED_FILES; do
+    printf '%s' "$PRESENT" | grep -qxF -- "$PLUGIN_DIR/$rel" || err PLUGIN-FILES "$PLUGIN_DIR/$rel is missing"
+done
+while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case " $EXPECTED_FILES " in
+    *" ${f#"$PLUGIN_DIR"/} "*) ;;
+    *) err PLUGIN-FILES "$f is not one of the six files $PLUGIN_DIR may hold" ;;
+    esac
+done <<EOF
+$PRESENT
+EOF
+
+# README-SYNC: the plugin README is the root README up to its "## For maintainers" line, trailing blank lines trimmed.
+# README-WORDS: at least 40 words outside fenced code blocks.
+if [ -f "$README" ] && grep -Eq '^## For maintainers[[:space:]]*$' "$README"; then
+    if [ -f "$PLUGIN_README" ]; then
+        awk '/^## For maintainers[ \t\r]*$/ { exit } /^[ \t\r]*$/ { blank++; next } { for (; blank > 0; blank--) print ""; blank = 0; print }' "$README" |
+            cmp -s - "$PLUGIN_README" || err README-SYNC "$PLUGIN_README differs from $README above its '## For maintainers' line"
+    fi
+else
+    err README-SYNC "$README has no '## For maintainers' line"
+fi
+if [ -f "$PLUGIN_README" ]; then
+    WORDS=$(awk '/^[[:space:]]*```/ { fenced = !fenced; next } !fenced { n += NF } END { print n + 0 }' "$PLUGIN_README")
+    [ "$WORDS" -ge 40 ] || err README-WORDS "$PLUGIN_README has $WORDS words outside code blocks, the directory needs at least 40"
+fi
+# LICENSE-SYNC: the plugin folder carries its own copy of the license.
+{ [ -f "$PLUGIN_DIR/LICENSE" ] && cmp -s LICENSE "$PLUGIN_DIR/LICENSE"; } || err LICENSE-SYNC "$PLUGIN_DIR/LICENSE is missing or differs from LICENSE"
 
 # ---- listing.json -----------------------------------------------------------------------------------------
 LISTING_PROGRAM='
@@ -111,7 +159,7 @@ contains() {
 if [ ! -f "$TERMS" ] || ! grep -q '[^[:space:]]' "$TERMS"; then
     err COPY-FORBIDDEN "$TERMS is missing or has no terms, so the copy rules cannot be checked"
 else
-    for f in "$LISTING" "$REVIEW" "$SKILL" README.md "$PLUGIN" "$MARKET"; do
+    for f in "$LISTING" "$REVIEW" "$SKILL" "$README" "$PLUGIN_README" "$PLUGIN" "$MARKET"; do
         [ -f "$f" ] || continue
         while IFS= read -r term || [ -n "$term" ]; do
             [ -n "$term" ] || continue
