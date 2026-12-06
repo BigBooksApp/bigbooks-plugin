@@ -179,6 +179,12 @@ fresh() {
     require_files "$COPY" "$BUILD_INPUTS"
 }
 
+# commit_copy DIR LABEL: commit everything in the copy, so a test sees the tracked state as well as the untracked one.
+commit_copy() {
+    (cd "$1" && git add -A && git commit -q -m "$2") >"$1.commit.log" 2>&1 ||
+        { fail "setup: could not commit $2 in the copy: $(snippet "$1.commit.log")"; return 1; }
+}
+
 # build DIR [ARGS...]: run DIR/scripts/build.sh from a directory outside the copy.
 build() {
     local d=$1
@@ -1492,7 +1498,13 @@ s2_ac_28() {
 s2_ac_15() {
     local files got f
     files=$(repo_files)
-    got=$(printf '%s\n' "$files" | grep "^$PLUGIN_DIR/" | LC_ALL=C sort)
+    # NUL-separated, so git never quotes a name (a quoted line would not start with the folder) and a name holding a
+    # newline stays one entry; printf %q leaves the six plain names as they are and escapes anything else.
+    (cd "$REPO" && git ls-files -z -co --exclude-standard) >"$T/files-z" || { fail "setup: git ls-files -z failed"; return; }
+    while IFS= read -r -d '' f; do
+        case "$f" in "$PLUGIN_DIR"/*) printf '%q\n' "$f" ;; esac
+    done <"$T/files-z" | LC_ALL=C sort >"$T/plugin-files"
+    got=$(cat "$T/plugin-files")
     [ "$got" = "$PLUGIN_FILES" ] || fail "files under $PLUGIN_DIR/ are: $(printf '%s' "$got" | tr '\n' ' ') (expected: $(printf '%s' "$PLUGIN_FILES" | tr '\n' ' '))"
     for f in .claude-plugin/plugin.json .mcp.json skills/bigbooks/SKILL.md assets/icon.png; do
         printf '%s\n' "$files" | grep -qxF "$f" && fail "$f is still at the repository root"
@@ -1553,6 +1565,7 @@ s2_ac_27() {
 # ---- S2-AC-19 to S2-AC-23: build.sh's new rules ---------------------------------------------------------
 
 s2_ac_19() {
+    local state n
     fresh extra || return
     printf 'notes\n' >"$COPY/$PLUGIN_DIR/notes.txt"
     build "$COPY" --allow-missing-demo
@@ -1569,6 +1582,35 @@ s2_ac_19() {
     printf 'notes\n' >"$COPY/$PLUGIN_DIR/LICENSE README.md"
     build "$COPY" --allow-missing-demo
     expect_build_error "extra file named like two expected ones" PLUGIN-FILES "$PLUGIN_DIR/LICENSE README.md"
+    # Names git C-quotes in a plain listing (a double quote, a backslash, a tab, a newline), untracked and then committed.
+    fresh quoted || return
+    printf 'notes\n' >"$COPY/$PLUGIN_DIR/quote\"d.txt"
+    printf 'notes\n' >"$COPY/$PLUGIN_DIR/back\\slash.txt"
+    printf 'notes\n' >"$COPY/$PLUGIN_DIR/tab$(printf '\t')bed.txt"
+    printf 'notes\n' >"$COPY/$PLUGIN_DIR/new
+line.txt"
+    for state in untracked committed; do
+        [ "$state" = committed ] && { commit_copy "$COPY" quoted || return; }
+        build "$COPY" --allow-missing-demo
+        expect_build_error "extra name with a double quote ($state)" PLUGIN-FILES "$PLUGIN_DIR/quote\"d.txt"
+        expect_build_error "extra name with a backslash ($state)" PLUGIN-FILES "$PLUGIN_DIR/back\\slash.txt"
+        expect_build_error "extra name with a tab ($state)" PLUGIN-FILES "$PLUGIN_DIR/tab"
+        expect_build_error "extra name with a newline ($state)" PLUGIN-FILES "$PLUGIN_DIR/new"
+        n=$(count_prefix "$BUILD_ERR" "ERROR PLUGIN-FILES:")
+        [ "$n" = 4 ] || fail "four extra quoted names ($state): expected 4 'ERROR PLUGIN-FILES:' lines, got $n (stderr: $(snippet "$BUILD_ERR"))"
+    done
+    # Symlinks: to a directory, to nothing, and one of the six replaced by a symlink to an identical file.
+    fresh symlinks || return
+    ln -s ../../scripts "$COPY/$PLUGIN_DIR/tools"
+    ln -s nowhere.txt "$COPY/$PLUGIN_DIR/dangling"
+    rm "$COPY/$P_LICENSE" && ln -s ../../LICENSE "$COPY/$P_LICENSE"
+    for state in untracked committed; do
+        [ "$state" = committed ] && { commit_copy "$COPY" symlinks || return; }
+        build "$COPY" --allow-missing-demo
+        expect_build_error "symlink to a directory ($state)" PLUGIN-FILES "$PLUGIN_DIR/tools"
+        expect_build_error "dangling symlink ($state)" PLUGIN-FILES "$PLUGIN_DIR/dangling"
+        expect_build_error "$P_LICENSE is a symlink ($state)" PLUGIN-FILES "$P_LICENSE"
+    done
 }
 
 s2_ac_20() {
