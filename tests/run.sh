@@ -43,7 +43,7 @@ STUB_SESSION_ID="stub-session-5d1c"
 PEM_MARKER='-----BEG''IN'
 JWT_BEARER='Bearer e''y'
 
-# The third spec's B2 (30 names, LC_ALL=C order); the first spec's A.5 had 19 of them.
+# The third spec's B2 (28 names after big-books #816, LC_ALL=C order); the first spec's A.5 had 19 of them.
 REFERENCED_TOOLS="autofill_budgets
 check_transfer_pairs
 compare_scenarios
@@ -55,13 +55,12 @@ get_balance_sheet
 get_budget_performance
 get_cash_forecast
 get_income_statement
-get_liability_statistics
 get_month_end_projection
 get_party_members
 get_pending_entries
+get_statistics
 get_upcoming_bills
 link_bank_transaction
-link_investment_transaction
 list_scenarios
 merge_journals
 plan_debt_payoff
@@ -71,7 +70,6 @@ repair_transfer_pairs
 run_scenario
 save_category_budget
 search_accounts
-search_budget_categories
 search_journals
 set_acting_party"
 
@@ -1251,6 +1249,8 @@ s2_ac_3() {
     unzip -p "$zip" skills/bigbooks/SKILL.md >"$T/new-member" 2>/dev/null
     [ -s "$T/new-member" ] && cmp -s "$T/new-member" "$COPY/$P_SKILL" || fail "ZIP member skills/bigbooks/SKILL.md is not byte-identical to the checkout's"
     unzip -p "$bzip" plugin.json >"$bp" 2>/dev/null
+    # big-books #816 renamed get_liability_statistics to get_statistics.
+    sed -i.bak 's/"get_liability_statistics"/"get_statistics"/' "$bp"
     jtrue "$p" 'del(.extensions["com.openai"].interface.supportURL, .version) == ($b[0] | del(.extensions["com.openai"].interface.supportURL, .version))' --slurpfile b "$bp" ||
         fail "the ZIP's plugin.json differs from the $BASE_COMMIT build's beyond supportURL and version: $(json_diff "$bp" "$p" 'del(.extensions["com.openai"].interface.supportURL, .version)')"
 }
@@ -1787,8 +1787,8 @@ SKILL_CHECKS="$TESTS_DIR/fixtures/skill_checks.py"
 S3_DESCRIPTION="Use when the user wants to work through a multi-step job in their BigBooks books: a month-end review, a budget check, building a budget, debt payoff, comparing scenarios, reconciling an account with its bank or brokerage, or cleaning up duplicate transactions. Covers choosing whose books are acting, reading before writing, and what to do when a call is refused."
 # The names S3-AC-17 requires SKILL.md to name (backticked).
 S3_REQUIRED_TOOLS="get_acting_party set_acting_party get_party_members get_month_end_projection get_budget_performance
-plan_debt_payoff compare_scenarios autofill_budgets save_category_budget search_budget_categories search_accounts
-reconcile_bank_account link_bank_transaction reconcile_investment_account link_investment_transaction
+plan_debt_payoff compare_scenarios autofill_budgets save_category_budget search_accounts
+reconcile_bank_account link_bank_transaction reconcile_investment_account
 find_duplicate_journals merge_journals check_transfer_pairs repair_transfer_pairs"
 
 s3_base_has() {
@@ -1824,9 +1824,9 @@ s3_ac_14() {
     require_files "$REPO" listing/tools-referenced.txt || return
     printf '%s\n' "$REFERENCED_TOOLS" >"$T/expected.txt"
     cmp -s "$T/expected.txt" "$f" ||
-        fail "listing/tools-referenced.txt is not the 30 lines of B2: $(diff "$T/expected.txt" "$f" | head -c 600 | tr '\n' '|')"
+        fail "listing/tools-referenced.txt is not the 28 lines of B2: $(diff "$T/expected.txt" "$f" | head -c 600 | tr '\n' '|')"
     LC_ALL=C sort -u "$f" | cmp -s - "$f" || fail "LC_ALL=C sort -u of listing/tools-referenced.txt differs from the file"
-    [ "$(wc -l <"$f" | tr -d ' ')" = 30 ] || fail "listing/tools-referenced.txt has $(wc -l <"$f" | tr -d ' ') lines, expected 30"
+    [ "$(wc -l <"$f" | tr -d ' ')" = 28 ] || fail "listing/tools-referenced.txt has $(wc -l <"$f" | tr -d ' ') lines, expected 28"
     grep -q "$(printf '\r')" "$f" && fail "listing/tools-referenced.txt contains a carriage return"
 }
 
@@ -2048,7 +2048,7 @@ s3_ac_27() {
     done
     printf '%s\n' "$REFERENCED_TOOLS" >"$T/b2.txt"
     others=$(grep -vxF -f "$T/b2.txt" "$T/published.txt" | tr '\n' ' ')
-    [ -n "$others" ] || fail "the stub publishes no tool outside the 30 names of B2"
+    [ -n "$others" ] || fail "the stub publishes no tool outside the 28 names of B2"
     stop_stub
 }
 
@@ -2077,6 +2077,8 @@ s3_ac_29() {
     for f in listing/listing.json listing/openai-review.json listing/forbidden-terms.txt README.md "$P_README" \
         "$P_ICON" LICENSE "$P_LICENSE" "$P_MCP" .claude-plugin/marketplace.json; do
         git -C "$REPO" show "$S3_BASE_COMMIT:$f" >"$T/base-file" 2>/dev/null || { fail "setup: git show $S3_BASE_COMMIT:$f failed"; continue; }
+        # big-books #816 renamed get_liability_statistics to get_statistics in the one test case that triggers it.
+        [ "$f" = listing/openai-review.json ] && sed -i.bak 's/"get_liability_statistics"/"get_statistics"/' "$T/base-file"
         cmp -s "$T/base-file" "$REPO/$f" || fail "$f is not byte-identical to $S3_BASE_COMMIT's"
     done
     # plugin.json: byte-identical, its version string aside (a release moves it, and S3-AC-25 has the suite pass at
@@ -2197,7 +2199,7 @@ run_test S2-AC-24 "local-marketplace.sh writes the plugins/bigbooks layout" s2_a
 run_test S2-AC-25 "release.sh bumps plugins/bigbooks/.claude-plugin/plugin.json" s2_ac_25
 run_test S2-AC-27 "no forbidden terms or secrets on the new tree" s2_ac_27
 run_test S2-AC-28 "ci.yml: triggers, both validate commands" s2_ac_28
-run_test S3-AC-14 "listing/tools-referenced.txt is the 30 names of B2" s3_ac_14
+run_test S3-AC-14 "listing/tools-referenced.txt is the 28 names of B2" s3_ac_14
 run_test S3-AC-15 "SKILL.md front matter: name, B1 description; at most 300 lines" s3_ac_15
 run_test S3-AC-16 "SKILL.md: the nine headings of B1, no 'What you can do'" s3_ac_16
 run_test S3-AC-17 "SKILL.md: backticked tool names within the 30, the required ones present" s3_ac_17

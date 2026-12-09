@@ -23,7 +23,7 @@
       {
         "description": "Debt payoff options",
         "prompt": "Compare my debt payoff options.",
-        "tools_triggered": ["get_liability_statistics", "plan_debt_payoff"],
+        "tools_triggered": ["get_statistics", "plan_debt_payoff"],
         "expected_behavior": "Reads the liabilities and then plans a payoff, comparing the options it returns."
       },
       {

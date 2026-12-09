@@ -148,7 +148,7 @@ def check_tokens(skill, listed_file, required_file):
     tokens = sorted(set(t for t in backticked(text) if TOOL_TOKEN.match(t)))
     extra = [t for t in tokens if t not in listed]
     if extra:
-        problem("backticked tool-name tokens outside the 30 names of B2: %s" % " ".join(extra))
+        problem("backticked tool-name tokens outside the 28 names of B2: %s" % " ".join(extra))
     missing = [t for t in required if t not in tokens]
     if missing:
         problem("SKILL.md does not name (backticked): %s" % " ".join(missing))
@@ -167,17 +167,10 @@ def check_reconcile(skill):
     bank_links = [m.start() for m in re.finditer("link_bank_transaction", body)]
     if not bank_links:
         problem("Reconcile an account: link_bank_transaction does not appear")
-    late = [i for i in bank_links if i > first_inv]
-    if late:
-        problem("Reconcile an account: link_bank_transaction appears after the first reconcile_investment_account "
-                "(at offset %s, which is at %d)" % (late, first_inv))
-    inv_links = [m.start() for m in re.finditer("link_investment_transaction", body)]
-    if not inv_links:
-        problem("Reconcile an account: link_investment_transaction does not appear")
-    early = [i for i in inv_links if i < first_inv]
-    if early:
-        problem("Reconcile an account: link_investment_transaction appears before the first "
-                "reconcile_investment_account (at offset %s, which is at %d)" % (early, first_inv))
+    if not [i for i in bank_links if i < first_inv]:
+        problem("Reconcile an account: link_bank_transaction does not appear before the first reconcile_investment_account")
+    if "link_bank_transaction" not in body[first_inv:]:
+        problem("Reconcile an account: link_bank_transaction does not appear after the first reconcile_investment_account")
     after = body[first_inv:]
     for word in ("missingOnBooks", "extraOnBooks"):
         if word not in after:
@@ -224,7 +217,7 @@ def check_budget(skill):
                 % (autofill, save))
     elif save < autofill:
         problem("Build a budget: save_category_budget appears before autofill_budgets")
-    for phrase in ("replaces nothing", "search_budget_categories"):
+    for phrase in ("replaces nothing", "search_accounts"):
         if phrase not in body:
             problem("Build a budget: no '%s'" % phrase)
 
@@ -252,7 +245,9 @@ def check_unchanged(skill, base_skill):
             problem("setup: the base SKILL.md has no '## %s' section" % heading)
             continue
         new = section(text, heading)
-        if new is None or new == old[0]:
+        # big-books #816 merged get_liability_statistics into get_statistics.
+        renamed = old[0].replace("`get_liability_statistics`", "`get_statistics` with `accountType` LIABILITY")
+        if new is None or new == old[0] or new == renamed:
             continue
         if heading == "Budget check" and one_added_sentence(old[0], new):
             continue

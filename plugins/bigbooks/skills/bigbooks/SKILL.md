@@ -36,14 +36,14 @@ Use `get_budget_performance` for the period the user names to see each category'
 
 1. `get_budget_performance` for the period the user names, to see which categories already have a budget and what each did.
 2. `autofill_budgets` fills the period's budgets from what each category did the period before. It fills in what is missing and replaces nothing; a category with no activity in the period before gets none. Run for a period whose predecessor is still in progress, it budgets from a part period: say so.
-3. `save_category_budget` sets or changes one category's budget. It takes the category's id; find it with `search_budget_categories`.
+3. `save_category_budget` sets or changes one category's budget. It takes the category's account id as `categoryId`; find it with `search_accounts` and `accountTypes` EXPENSE and REVENUE.
 4. `get_budget_performance` again, and show the user the budgets that were set.
 
 Ask before replacing a budget the user already set.
 
 ## Debt payoff
 
-Use `get_liability_statistics` for what is owed by type of debt and how it is trending. Then use `plan_debt_payoff`, which reads each debt's balance, APR and payment from the books and runs the minimum-only, avalanche (highest APR first) and snowball (smallest balance first) strategies side by side; compare them. State the extra monthly amount the plan used, and name any debt it skipped for missing terms so the user can add them.
+Use `get_statistics` with `accountType` LIABILITY for what is owed by type of debt and how it is trending. Then use `plan_debt_payoff`, which reads each debt's balance, APR and payment from the books and runs the minimum-only, avalanche (highest APR first) and snowball (smallest balance first) strategies side by side; compare them. State the extra monthly amount the plan used, and name any debt it skipped for missing terms so the user can add them.
 
 ## Compare scenarios
 
@@ -62,7 +62,7 @@ A bank, card or loan account:
 A brokerage or retirement account:
 
 1. `reconcile_investment_account`, never `reconcile_bank_account`.
-2. It returns no `likelyMatches`. Before booking any `missingOnBooks` row, check it against `extraOnBooks`: an entry there may already book it. When one does, on the user's confirmation link the two with `link_investment_transaction` instead of booking the row again.
+2. It returns no `likelyMatches`. Before booking any `missingOnBooks` row, check it against `extraOnBooks`: an entry there may already book it. When one does, on the user's confirmation link the two with `link_bank_transaction` instead of booking the row again.
 3. A difference left over after the transactions agree can be market movement the books have not posted yet; say so instead of booking an adjustment.
 
 ## Clean up duplicates
