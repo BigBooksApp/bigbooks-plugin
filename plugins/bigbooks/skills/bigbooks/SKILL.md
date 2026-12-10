@@ -1,6 +1,6 @@
 ---
 name: bigbooks
-description: "Use when the user wants to work with their BigBooks books: account balances, transactions, budgets, month-end review, debt payoff, financial scenarios and cash forecasts. Covers choosing whose books are acting, reading before writing, and what to do when a call is refused."
+description: "Use when the user wants to work through a multi-step job in their BigBooks books: a month-end review, a budget check, building a budget, debt payoff, comparing scenarios, reconciling an account with its bank or brokerage, or cleaning up duplicate transactions. Covers choosing whose books are acting, reading before writing, and what to do when a call is refused."
 ---
 
 # BigBooks
@@ -30,7 +30,16 @@ Summarize what changed, what needs attention, and what the user could do about i
 
 ## Budget check
 
-Use `get_budget_performance` for the period the user names to see each category's budget, actual and variance. `search_journals` searches by merchant or payee name, not by category: use it to show what was spent at a merchant the user names, or one that stands behind a category that is over budget.
+Use `get_budget_performance` for the period the user names to see each category's budget, actual and variance. `search_journals` searches by merchant or payee name, not by category: use it to show what was spent at a merchant the user names, or one that stands behind a category that is over budget. To set budgets, see Build a budget.
+
+## Build a budget
+
+1. `get_budget_performance` for the period the user names, to see which categories already have a budget and what each did.
+2. `autofill_budgets` fills the period's budgets from what each category did the period before. It fills in what is missing and replaces nothing; a category with no activity in the period before gets none. Run for a period whose predecessor is still in progress, it budgets from a part period: say so.
+3. `save_category_budget` sets or changes one category's budget. It takes the category's id; find it with `search_budget_categories`.
+4. `get_budget_performance` again, and show the user the budgets that were set.
+
+Ask before replacing a budget the user already set.
 
 ## Debt payoff
 
@@ -39,6 +48,31 @@ Use `get_liability_statistics` for what is owed by type of debt and how it is tr
 ## Compare scenarios
 
 Use `list_scenarios` to see what exists, `compare_scenarios` to set two or more side by side, measured against the first, and `run_scenario` to run one or more and see whether each goal is funded. `get_cash_forecast` takes no scenario: it projects the account balances from the books alone over the coming days, for when the user asks about near-term cash. Point out the differences that matter, not every number.
+
+## Reconcile an account
+
+When the user says the books and the bank disagree, or asks why a balance is off, find the account with `search_accounts` and reconcile it. Do not ask the user for a statement. A bank account and a brokerage account are reconciled differently.
+
+A bank, card or loan account:
+
+1. `reconcile_bank_account` sets the bank's balance beside the books' and lists what explains the difference.
+2. Read `likelyMatches` first. Each pairs a bank row the books seem to miss with an entry the bank seems not to report: almost always one transaction whose link was lost. On the user's confirmation, link the pair with `link_bank_transaction`. Do not book the row and do not archive the entry.
+3. Only then deal with what is left in `missingOnBooks` and `extraOnBooks`, following what the tool's result and description say for each kind. Ask before archiving an entry the bank never reported: it may be a real transaction entered by hand.
+
+A brokerage or retirement account:
+
+1. `reconcile_investment_account`, never `reconcile_bank_account`.
+2. It returns no `likelyMatches`. Before booking any `missingOnBooks` row, check it against `extraOnBooks`: an entry there may already book it. When one does, on the user's confirmation link the two with `link_investment_transaction` instead of booking the row again.
+3. A difference left over after the transactions agree can be market movement the books have not posted yet; say so instead of booking an adjustment.
+
+## Clean up duplicates
+
+1. `find_duplicate_journals` groups possible duplicates, and each group has a kind. Only a `DOUBLE_BOOKED` group records one transaction twice: fold it with `merge_journals`.
+2. A `BANK_REPORTED` group is two real transactions the bank reported separately. Keep both.
+3. A `TRANSFER_HALVES` group is the two sides of one transfer sitting in two transactions. Never archive one half; fold them into one with `merge_journals`.
+4. When payments or transfers look paired with the wrong partner, `check_transfer_pairs` shows the right pairing. Show the user what it would pair, and on their confirmation call `repair_transfer_pairs`.
+
+Merging and re-pairing replace the transactions involved, and their ids no longer resolve afterwards: confirm first, and read the result before going on.
 
 ## When a call is refused
 

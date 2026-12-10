@@ -48,12 +48,15 @@ MCP_SUFFIX = "/v1/mcp/message"
 PRM_MARKER = "/.well-known/oauth-protected-resource"
 CHALLENGE_SUFFIX = "/.well-known/openai-apps-challenge"
 
-# The 19 names of the spec's A.5 plus a few other published tools, so the list is not just the expected set.
+# The 30 names of the spec's B2 plus a few other published tools, so the list is not just the expected set.
 REFERENCED = [
-    "compare_scenarios", "find_unusual_journals", "get_account_balances", "get_acting_party", "get_balance_sheet",
+    "autofill_budgets", "check_transfer_pairs", "compare_scenarios", "find_duplicate_journals",
+    "find_unusual_journals", "get_account_balances", "get_acting_party", "get_balance_sheet",
     "get_budget_performance", "get_cash_forecast", "get_income_statement", "get_liability_statistics",
-    "get_month_end_projection", "get_party_members", "get_pending_entries", "get_upcoming_bills", "list_scenarios",
-    "plan_debt_payoff", "run_scenario", "search_accounts", "search_journals", "set_acting_party",
+    "get_month_end_projection", "get_party_members", "get_pending_entries", "get_upcoming_bills",
+    "link_bank_transaction", "link_investment_transaction", "list_scenarios", "merge_journals", "plan_debt_payoff",
+    "reconcile_bank_account", "reconcile_investment_account", "repair_transfer_pairs", "run_scenario",
+    "save_category_budget", "search_accounts", "search_budget_categories", "search_journals", "set_acting_party",
 ]
 OTHERS = ["get_accounts", "get_journal", "create_simple_journal", "calculate", "get_party_managers"]
 

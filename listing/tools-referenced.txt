@@ -1,4 +1,7 @@
+autofill_budgets
+check_transfer_pairs
 compare_scenarios
+find_duplicate_journals
 find_unusual_journals
 get_account_balances
 get_acting_party
@@ -11,9 +14,17 @@ get_month_end_projection
 get_party_members
 get_pending_entries
 get_upcoming_bills
+link_bank_transaction
+link_investment_transaction
 list_scenarios
+merge_journals
 plan_debt_payoff
+reconcile_bank_account
+reconcile_investment_account
+repair_transfer_pairs
 run_scenario
+save_category_budget
 search_accounts
+search_budget_categories
 search_journals
 set_acting_party

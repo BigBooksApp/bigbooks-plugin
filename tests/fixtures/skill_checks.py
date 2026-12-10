@@ -1,0 +1,286 @@
+#!/usr/bin/env python3
+"""Content checks of SKILL.md for tests/run.sh (third spec, 2026-12-06, "Workflow-only plugin skill", S3-AC-15 to
+S3-AC-21). Standard library only; Python 3.8+.
+
+  skill_checks.py front    SKILL DESCRIPTION           S3-AC-15
+  skill_checks.py headings SKILL                       S3-AC-16
+  skill_checks.py tokens   SKILL LISTED REQUIRED       S3-AC-17 (LISTED and REQUIRED: names, one per line)
+  skill_checks.py reconcile SKILL                      S3-AC-18
+  skill_checks.py duplicates SKILL                     S3-AC-19
+  skill_checks.py budget   SKILL                       S3-AC-20
+  skill_checks.py unchanged SKILL BASE_SKILL           S3-AC-21
+
+Prints one line per failed expectation (the runner turns each into a failure) and exits 0; exits 2 on a usage
+error. A section is its "## " heading line through the line before the next "## " heading (or the end of the
+file), trailing blank lines dropped.
+"""
+import re
+import sys
+
+HEADINGS = [
+    "Ground rules",
+    "Month-end review",
+    "Budget check",
+    "Build a budget",
+    "Debt payoff",
+    "Compare scenarios",
+    "Reconcile an account",
+    "Clean up duplicates",
+    "When a call is refused",
+]
+UNCHANGED = ["Ground rules", "Month-end review", "Debt payoff", "Compare scenarios", "When a call is refused"]
+TOOL_TOKEN = re.compile(r"^[a-z][a-z0-9_]*$")
+LIST_ITEM = re.compile(r"^\s*(\d+[.)]|[-*+])\s")
+SENTENCE_BREAK = re.compile(r"[.!?][)\"'`]*\s+\S")
+
+problems = []
+
+
+def problem(message):
+    problems.append(message)
+
+
+def read(path):
+    with open(path, encoding="utf-8", newline="") as f:
+        return f.read()
+
+
+def sections(text):
+    """[(heading, section text)] in file order."""
+    found = []
+    for line in text.split("\n"):
+        if line.startswith("## "):
+            found.append((line[3:].rstrip(), [line]))
+        elif found:
+            found[-1][1].append(line)
+    result = []
+    for heading, lines in found:
+        while lines and not lines[-1].strip():
+            lines.pop()
+        result.append((heading, "\n".join(lines) + "\n"))
+    return result
+
+
+def section(text, heading):
+    matches = [body for name, body in sections(text) if name == heading]
+    if not matches:
+        problem("SKILL.md has no '## %s' section" % heading)
+        return None
+    return matches[0]
+
+
+def backticked(text):
+    """Every backticked span, pairing backticks left to right on each line."""
+    return re.findall(r"`([^`\n]*)`", text)
+
+
+def list_items(text):
+    """Each list item: its first line (a numbered or bulleted line) plus the non-blank lines that continue it."""
+    items = []
+    current = None
+    for line in text.split("\n"):
+        if LIST_ITEM.match(line):
+            current = [line]
+            items.append(current)
+        elif not line.strip() or line.startswith("#"):
+            current = None
+        elif current is not None:
+            current.append(line)
+    return ["\n".join(item) for item in items]
+
+
+def scalar(value):
+    """A one-line YAML scalar's value: plain, single-quoted or double-quoted."""
+    if len(value) >= 2 and value[0] == value[-1] == '"':
+        return re.sub(r'\\(["\\])', r"\1", value[1:-1])
+    if len(value) >= 2 and value[0] == value[-1] == "'":
+        return value[1:-1].replace("''", "'")
+    if value[:1] in (">", "|"):
+        return None
+    return value
+
+
+# ---- the checks ------------------------------------------------------------------------------------------
+
+
+def check_front(skill, description):
+    text = read(skill)
+    lines = text.splitlines()
+    if not lines or lines[0] != "---":
+        problem("SKILL.md does not start with a '---' front matter line")
+        return
+    try:
+        end = lines.index("---", 1)
+    except ValueError:
+        problem("SKILL.md's front matter has no closing '---'")
+        return
+    front = lines[1:end]
+    names = [l for l in front if re.match(r"^name:", l)]
+    if len(names) != 1 or scalar(names[0][len("name:"):].strip()) != "bigbooks":
+        problem("front matter name is not bigbooks: %s" % names)
+    descriptions = [l for l in front if re.match(r"^description:", l)]
+    if len(descriptions) != 1:
+        problem("front matter has %d description lines, expected one" % len(descriptions))
+    else:
+        got = scalar(descriptions[0][len("description:"):].strip())
+        if got is None:
+            problem("front matter description is a block scalar; expected the text on one line")
+        elif got != description:
+            problem("front matter description differs from B1's (%d characters, expected %d): %r"
+                    % (len(got), len(description), got[:400]))
+    if len(lines) > 300:
+        problem("SKILL.md has %d lines, at most 300" % len(lines))
+
+
+def check_headings(skill):
+    text = read(skill)
+    got = [line[3:].rstrip() for line in text.split("\n") if line.startswith("## ")]
+    if got != HEADINGS:
+        problem("## headings are %s, expected %s" % (" | ".join(got), " | ".join(HEADINGS)))
+    if re.search(r"^#+\s+What you can do\s*$", text, re.M):
+        problem("SKILL.md has a heading 'What you can do'")
+
+
+def check_tokens(skill, listed_file, required_file):
+    text = read(skill)
+    listed = set(read(listed_file).split())
+    required = read(required_file).split()
+    tokens = sorted(set(t for t in backticked(text) if TOOL_TOKEN.match(t)))
+    extra = [t for t in tokens if t not in listed]
+    if extra:
+        problem("backticked tool-name tokens outside the 30 names of B2: %s" % " ".join(extra))
+    missing = [t for t in required if t not in tokens]
+    if missing:
+        problem("SKILL.md does not name (backticked): %s" % " ".join(missing))
+
+
+def check_reconcile(skill):
+    body = section(read(skill), "Reconcile an account")
+    if body is None:
+        return
+    if "likelyMatches" not in body:
+        problem("Reconcile an account: no likelyMatches")
+    first_inv = body.find("reconcile_investment_account")
+    if first_inv < 0:
+        problem("Reconcile an account: reconcile_investment_account does not appear")
+        return
+    bank_links = [m.start() for m in re.finditer("link_bank_transaction", body)]
+    if not bank_links:
+        problem("Reconcile an account: link_bank_transaction does not appear")
+    late = [i for i in bank_links if i > first_inv]
+    if late:
+        problem("Reconcile an account: link_bank_transaction appears after the first reconcile_investment_account "
+                "(at offset %s, which is at %d)" % (late, first_inv))
+    inv_links = [m.start() for m in re.finditer("link_investment_transaction", body)]
+    if not inv_links:
+        problem("Reconcile an account: link_investment_transaction does not appear")
+    early = [i for i in inv_links if i < first_inv]
+    if early:
+        problem("Reconcile an account: link_investment_transaction appears before the first "
+                "reconcile_investment_account (at offset %s, which is at %d)" % (early, first_inv))
+    after = body[first_inv:]
+    for word in ("missingOnBooks", "extraOnBooks"):
+        if word not in after:
+            problem("Reconcile an account: no %s after the first reconcile_investment_account" % word)
+    if not re.search(r"\bIt returns no `likelyMatches`\.", after):
+        problem("Reconcile an account: no 'It returns no `likelyMatches`.' after the first "
+                "reconcile_investment_account")
+    if not re.search(r"\b[Nn]ever `reconcile_bank_account`", body):
+        problem("Reconcile an account: no 'never `reconcile_bank_account`'")
+
+
+def check_duplicates(skill):
+    body = section(read(skill), "Clean up duplicates")
+    if body is None:
+        return
+    for kind in ("DOUBLE_BOOKED", "BANK_REPORTED", "TRANSFER_HALVES"):
+        if kind not in body:
+            problem("Clean up duplicates: %s does not appear" % kind)
+    for line in body.split("\n"):
+        if "BANK_REPORTED" in line and "Keep both" not in line:
+            problem("Clean up duplicates: the line with BANK_REPORTED lacks 'Keep both': %r" % line)
+    check = body.find("check_transfer_pairs")
+    repair = body.find("repair_transfer_pairs")
+    if check < 0 or repair < 0:
+        problem("Clean up duplicates: check_transfer_pairs at %d, repair_transfer_pairs at %d (both must appear)"
+                % (check, repair))
+    elif repair < check:
+        problem("Clean up duplicates: repair_transfer_pairs appears before check_transfer_pairs")
+    items = [item for item in list_items(body) if "repair_transfer_pairs" in item]
+    if not items:
+        problem("Clean up duplicates: repair_transfer_pairs is in no list item")
+    elif "confirmation" not in items[0]:
+        problem("Clean up duplicates: the list item with repair_transfer_pairs lacks 'confirmation': %r" % items[0])
+
+
+def check_budget(skill):
+    body = section(read(skill), "Build a budget")
+    if body is None:
+        return
+    autofill = body.find("autofill_budgets")
+    save = body.find("save_category_budget")
+    if autofill < 0 or save < 0:
+        problem("Build a budget: autofill_budgets at %d, save_category_budget at %d (both must appear)"
+                % (autofill, save))
+    elif save < autofill:
+        problem("Build a budget: save_category_budget appears before autofill_budgets")
+    for phrase in ("replaces nothing", "search_budget_categories"):
+        if phrase not in body:
+            problem("Build a budget: no '%s'" % phrase)
+
+
+def one_added_sentence(old, new):
+    """True when NEW is OLD with one inserted sentence that names Build a budget."""
+    extra = len(new) - len(old)
+    if extra <= 0:
+        return False
+    for i in range(len(old) + 1):
+        if new.startswith(old[:i]) and new.endswith(old[i:]):
+            inserted = new[i:i + extra].strip()
+            if ("Build a budget" in inserted and re.search(r"[.!?][)\"'`]*$", inserted)
+                    and not SENTENCE_BREAK.search(inserted)):
+                return True
+    return False
+
+
+def check_unchanged(skill, base_skill):
+    text = read(skill)
+    base = read(base_skill)
+    for heading in UNCHANGED + ["Budget check"]:
+        old = [body for name, body in sections(base) if name == heading]
+        if not old:
+            problem("setup: the base SKILL.md has no '## %s' section" % heading)
+            continue
+        new = section(text, heading)
+        if new is None or new == old[0]:
+            continue
+        if heading == "Budget check" and one_added_sentence(old[0], new):
+            continue
+        problem("'## %s' differs from the base commit's%s" % (
+            heading, " beyond one added sentence naming Build a budget" if heading == "Budget check" else ""))
+
+
+def main(argv):
+    checks = {
+        "front": (2, check_front),
+        "headings": (1, check_headings),
+        "tokens": (3, check_tokens),
+        "reconcile": (1, check_reconcile),
+        "duplicates": (1, check_duplicates),
+        "budget": (1, check_budget),
+        "unchanged": (2, check_unchanged),
+    }
+    if len(argv) < 2 or argv[1] not in checks or len(argv) - 2 != checks[argv[1]][0]:
+        sys.stderr.write(__doc__)
+        return 2
+    try:
+        checks[argv[1]][1](*argv[2:])
+    except OSError as e:
+        problem("setup: %s" % e)
+    for message in problems:
+        print(message)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))
