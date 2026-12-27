@@ -77,3 +77,5 @@ Merging and re-pairing replace the transactions involved, and their ids no longe
 ## When a call is refused
 
 A read-only or suspended subscription, the per-minute call limit, and a lost acting-party choice come back as tool errors. Relay the message to the user, do not retry in a loop, and do not suggest plans or prices. A lost acting-party choice means the party chosen with `set_acting_party` is no longer available, and every other tool is refused until the choice is replaced, so do not call them to check. Once the user agrees, call `set_acting_party` with another party they name, or with no party to return to their own books.
+
+One refusal you can clear yourself: on a new connection, a tool that changes data is refused until the acting party is confirmed. If the user was working on another party's books, call `set_acting_party` with that party again; otherwise call `get_acting_party`. Check that the party it returns is the one the user means, then call the refused tool again.

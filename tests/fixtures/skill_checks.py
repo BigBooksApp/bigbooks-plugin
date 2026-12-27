@@ -29,6 +29,13 @@ HEADINGS = [
     "When a call is refused",
 ]
 UNCHANGED = ["Ground rules", "Month-end review", "Debt payoff", "Compare scenarios", "When a call is refused"]
+# The paragraph big-books #728 added to "When a call is refused".
+UNCONFIRMED_PARTY = (
+    "One refusal you can clear yourself: on a new connection, a tool that changes data is refused until "
+    "the acting party is confirmed. If the user was working on another party's books, call "
+    "`set_acting_party` with that party again; otherwise call `get_acting_party`. Check that the party it"
+    " returns is the one the user means, then call the refused tool again."
+)
 TOOL_TOKEN = re.compile(r"^[a-z][a-z0-9_]*$")
 LIST_ITEM = re.compile(r"^\s*(\d+[.)]|[-*+])\s")
 SENTENCE_BREAK = re.compile(r"[.!?][)\"'`]*\s+\S")
@@ -250,6 +257,8 @@ def check_unchanged(skill, base_skill):
         if new is None or new == old[0] or new == renamed:
             continue
         if heading == "Budget check" and one_added_sentence(old[0], new):
+            continue
+        if heading == "When a call is refused" and new == old[0] + "\n" + UNCONFIRMED_PARTY + "\n":
             continue
         problem("'## %s' differs from the base commit's%s" % (
             heading, " beyond one added sentence naming Build a budget" if heading == "Budget check" else ""))
