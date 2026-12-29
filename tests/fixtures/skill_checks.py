@@ -227,6 +227,43 @@ def check_double_booked(body):
             problem("Clean up duplicates: a later list item merges a DOUBLE_BOOKED group without 'probably': %r" % item)
 
 
+def check_group_sizes(body):
+    """find_duplicate_journals returns groups of two or more journals, whatever the kind. The BANK_REPORTED step must hold
+    for any size and keep every transaction, and the TRANSFER_HALVES step may not call every group one transfer's two
+    sides. The old claims about exactly two may not stay anywhere in the section."""
+    for claim, pattern in (
+        ("two real transactions", r"\btwo\s+real\s+transactions\b"),
+        ("Keep both", r"\bkeep\s+both\b"),
+        ("group is the two sides of one transfer", r"\bgroup\s+is\s+the\s+two\s+sides\s+of\s+one\s+transfer\b"),
+    ):
+        if re.search(pattern, body, re.I):
+            problem("Clean up duplicates: says '%s', but a group can hold more than two" % claim)
+    for kind, expected in (
+        ("BANK_REPORTED", (
+            ("'two or more'", r"\btwo or more\b"),
+            ("'keep them all'", r"\bkeep them all\b"),
+            ("'never merge or archive one'", r"\bnever merge or archive one\b"),
+        )),
+        ("TRANSFER_HALVES", (
+            ("'typically the two sides of one transfer'", r"\btypically the two sides of one transfer\b"),
+            ("what a larger group can hold", r"\blarger group can\b"),
+            ("'never archive one half'", r"\bnever archive one half\b"),
+            ("folding only the two sides of the same transfer with `merge_journals`",
+             r"\bfold only the two sides of the same transfer\b[^.]*`merge_journals`"),
+        )),
+    ):
+        items = [item for item in list_items(body) if "`%s`" % kind in item]
+        if not items:
+            problem("Clean up duplicates: `%s` is in no list item" % kind)
+            continue
+        for what, pattern in expected:
+            if not re.search(pattern, items[0], re.I):
+                problem("Clean up duplicates: the list item with %s lacks %s: %r" % (kind, what, items[0]))
+        for item in items:
+            if kind == "BANK_REPORTED" and re.search(r"\bboth\b|\btwo\b(?!\s+or\s+more\b)", item, re.I):
+                problem("Clean up duplicates: a list item with BANK_REPORTED counts exactly two: %r" % item)
+
+
 def check_duplicates(skill):
     body = section(read(skill), "Clean up duplicates")
     if body is None:
@@ -235,11 +272,10 @@ def check_duplicates(skill):
         if kind not in body:
             problem("Clean up duplicates: %s does not appear" % kind)
     for line in body.split("\n"):
-        if "BANK_REPORTED" in line and "Keep both" not in line:
-            problem("Clean up duplicates: the line with BANK_REPORTED lacks 'Keep both': %r" % line)
         if "DIFFERENT_ACCOUNTS" in line and "never archive one" not in line:
             problem("Clean up duplicates: the line with DIFFERENT_ACCOUNTS lacks 'never archive one': %r" % line)
     check_double_booked(body)
+    check_group_sizes(body)
     check = body.find("check_transfer_pairs")
     repair = body.find("repair_transfer_pairs")
     if check < 0 or repair < 0:
