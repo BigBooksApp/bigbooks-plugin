@@ -2204,7 +2204,7 @@ run_test S3-AC-15 "SKILL.md front matter: name, B1 description; at most 300 line
 run_test S3-AC-16 "SKILL.md: the nine headings of B1, no 'What you can do'" s3_ac_16
 run_test S3-AC-17 "SKILL.md: backticked tool names within the 30, the required ones present" s3_ac_17
 run_test S3-AC-18 "SKILL.md: Reconcile an account, bank and brokerage apart" s3_ac_18
-run_test S3-AC-19 "SKILL.md: Clean up duplicates, the three kinds" s3_ac_19
+run_test S3-AC-19 "SKILL.md: Clean up duplicates, the four kinds" s3_ac_19
 run_test S3-AC-20 "SKILL.md: Build a budget" s3_ac_20
 run_test S3-AC-21 "SKILL.md: unchanged sections as in 2f9bea1" s3_ac_21
 run_test S3-AC-22 "build: pristine checkout at its own version" s3_ac_22
