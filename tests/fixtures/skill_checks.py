@@ -40,6 +40,9 @@ TOOL_TOKEN = re.compile(r"^[a-z][a-z0-9_]*$")
 LIST_ITEM = re.compile(r"^\s*(\d+[.)]|[-*+])\s")
 SENTENCE_BREAK = re.compile(r"[.!?][)\"'`]*\s+\S")
 
+# What find_duplicate_journals returns for a group (big-books DuplicateJournalGroup).
+DUPLICATE_GROUP_FIELDS = {"name", "amount", "unitType", "kind", "journalIds", "journalDates"}
+
 problems = []
 
 
@@ -191,7 +194,10 @@ def check_reconcile(skill):
 
 def check_double_booked(body):
     """find_duplicate_journals says a DOUBLE_BOOKED group is "probably" one transaction recorded more than once, so the
-    step must say so, and give the checks and the user's confirmation before it names merge_journals."""
+    step must say so, and give the checks and the user's confirmation before it names merge_journals. The checks may
+    use only fields that tool returns, and the old claim, stated as fact, may not come back anywhere in the section."""
+    if re.search(r"records\s+one\s+transaction\s+twice", body, re.I):
+        problem("Clean up duplicates: states as fact that a group 'records one transaction twice'")
     items = [item for item in list_items(body) if "DOUBLE_BOOKED" in item]
     if not items:
         problem("Clean up duplicates: DOUBLE_BOOKED is in no list item")
@@ -202,8 +208,8 @@ def check_double_booked(body):
     if not re.search(r"`DOUBLE_BOOKED` group is probably\b", before):
         problem("Clean up duplicates: no '`DOUBLE_BOOKED` group is probably' before `merge_journals`: %r" % items[0])
     for what, pattern in (
-        ("a check of the journals' dates", r"\bcheck\b[^.]*\bdates\b"),
-        ("a check of `entrySources`", r"\bcheck\b[^.]*`entrySources`"),
+        ("a check of `journalDates`", r"\bcheck\b[^.]*`journalDates`"),
+        ("showing the user the name, amount and dates", r"\bshow the user\b[^.]*\bname, amount and dates\b"),
         ("regular repeats such as rent as separate transactions to keep",
          r"\brepeats\b[^.]*\brent\b[^.]*\bseparate transactions\b[^.]*\bkeep\b"),
         ("equal purchases a few days apart as possibly separate",
@@ -212,6 +218,13 @@ def check_double_booked(body):
     ):
         if not re.search(pattern, before):
             problem("Clean up duplicates: the list item with DOUBLE_BOOKED lacks %s before `merge_journals`" % what)
+    for field in backticked(items[0]):
+        if re.match(r"^[a-z]+[A-Z]\w*$", field) and field not in DUPLICATE_GROUP_FIELDS:
+            problem("Clean up duplicates: the list item with DOUBLE_BOOKED names `%s`, which find_duplicate_journals "
+                    "does not return" % field)
+    for item in items[1:]:
+        if "`merge_journals`" in item and "probably" not in item:
+            problem("Clean up duplicates: a later list item merges a DOUBLE_BOOKED group without 'probably': %r" % item)
 
 
 def check_duplicates(skill):
