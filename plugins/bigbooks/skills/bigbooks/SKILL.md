@@ -68,8 +68,8 @@ A brokerage or retirement account:
 ## Clean up duplicates
 
 1. `find_duplicate_journals` groups possible duplicates, and each group has a kind. A `DOUBLE_BOOKED` group is probably one transaction recorded more than once: before merging, check its `journalDates` and show the user the name, amount and dates. Regular repeats, such as rent or a weekly charge, are separate transactions to keep, and two equal purchases a few days apart can be separate too. Once the user confirms which journals are copies, fold only those, each into the journal it copies, with `merge_journals`.
-2. A `BANK_REPORTED` group is two real transactions the bank reported separately. Keep both.
-3. A `TRANSFER_HALVES` group is the two sides of one transfer sitting in two transactions. Never archive one half; fold them into one with `merge_journals`.
+2. In a `BANK_REPORTED` group, two or more transactions are on the same account and the bank reported each of those separately. It is not a double booking: keep them all, and never merge or archive one.
+3. A `TRANSFER_HALVES` group is typically the two sides of one transfer sitting in two transactions; a larger group can include sides of other transfers. Never archive one half; fold only the two sides of the same transfer into one with `merge_journals`.
 4. A `DIFFERENT_ACCOUNTS` group is separate transactions on different accounts, or one transfer with one side already categorized. It is not a double booking: never archive one.
 5. When payments or transfers look paired with the wrong partner, `check_transfer_pairs` shows the right pairing. Show the user what it would pair, and on their confirmation call `repair_transfer_pairs`.
 
