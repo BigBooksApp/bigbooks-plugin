@@ -246,10 +246,12 @@ def check_group_sizes(body):
         )),
         ("TRANSFER_HALVES", (
             ("'typically the two sides of one transfer'", r"\btypically the two sides of one transfer\b"),
-            ("what a larger group can hold", r"\blarger group can\b"),
             ("'never archive one half'", r"\bnever archive one half\b"),
-            ("folding only the two sides of the same transfer with `merge_journals`",
-             r"\bfold only the two sides of the same transfer\b[^.]*`merge_journals`"),
+            ("folding the two with `merge_journals`", r"\bfold the two into one with `merge_journals`"),
+            ("not merging a group of more than two whole", r"\bmore than two\b[^.]*\bdo not merge it whole\b"),
+            ("pairing a larger group's accounts with `check_transfer_pairs`, naming both, before step 5",
+             r"\bdo not merge it whole\b.*\beach two of its accounts\b[^.]*`check_transfer_pairs`[^.]*\bnaming both\b"
+             r"[^.]*\bstep 5\b"),
         )),
     ):
         items = [item for item in list_items(body) if "`%s`" % kind in item]
