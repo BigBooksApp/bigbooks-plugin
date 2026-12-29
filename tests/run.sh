@@ -1855,15 +1855,17 @@ s3_ac_18() {
 s3_ac_19() {
     require_files "$REPO" "$P_SKILL" || return
     skill_check duplicates "$REPO/$P_SKILL"
-    # The check itself: a second BANK_REPORTED instruction, in a later list item or a paragraph, must fail it.
-    local where
-    for where in "6. " ""; do
-        awk -v add="${where}Merge a \`BANK_REPORTED\` group with \`merge_journals\`." \
+    # The check itself: a second BANK_REPORTED instruction, in a later list item or a paragraph, must fail it, and so
+    # must a paragraph that keeps them all but counts exactly two.
+    local added
+    for added in "6. Merge a \`BANK_REPORTED\` group with \`merge_journals\`." \
+        "Merge a \`BANK_REPORTED\` group with \`merge_journals\`." \
+        "A \`BANK_REPORTED\` group holds two transactions: keep them all, and never merge or archive one."; do
+        awk -v add="$added" \
             '/^Merging and re-pairing replace/ { print add; print "" } { print }' "$REPO/$P_SKILL" >"$T/mutated.md"
         cmp -s "$T/mutated.md" "$REPO/$P_SKILL" && fail "setup: the mutation changed nothing"
         python3 "$TESTS_DIR/fixtures/skill_checks.py" duplicates "$T/mutated.md" 2>&1 |
-            grep -q "BANK_REPORTED.*Merge a" ||
-            fail "the duplicates check passes '${where}Merge a BANK_REPORTED group'"
+            grep -qF "$added" || fail "the duplicates check passes '$added'"
     done
 }
 
