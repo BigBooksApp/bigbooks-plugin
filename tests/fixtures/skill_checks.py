@@ -193,12 +193,14 @@ def check_duplicates(skill):
     body = section(read(skill), "Clean up duplicates")
     if body is None:
         return
-    for kind in ("DOUBLE_BOOKED", "BANK_REPORTED", "TRANSFER_HALVES"):
+    for kind in ("DOUBLE_BOOKED", "BANK_REPORTED", "TRANSFER_HALVES", "DIFFERENT_ACCOUNTS"):
         if kind not in body:
             problem("Clean up duplicates: %s does not appear" % kind)
     for line in body.split("\n"):
         if "BANK_REPORTED" in line and "Keep both" not in line:
             problem("Clean up duplicates: the line with BANK_REPORTED lacks 'Keep both': %r" % line)
+        if "DIFFERENT_ACCOUNTS" in line and "never archive one" not in line:
+            problem("Clean up duplicates: the line with DIFFERENT_ACCOUNTS lacks 'never archive one': %r" % line)
     check = body.find("check_transfer_pairs")
     repair = body.find("repair_transfer_pairs")
     if check < 0 or repair < 0:

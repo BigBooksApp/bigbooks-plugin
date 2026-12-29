@@ -70,7 +70,8 @@ A brokerage or retirement account:
 1. `find_duplicate_journals` groups possible duplicates, and each group has a kind. Only a `DOUBLE_BOOKED` group records one transaction twice: fold it with `merge_journals`.
 2. A `BANK_REPORTED` group is two real transactions the bank reported separately. Keep both.
 3. A `TRANSFER_HALVES` group is the two sides of one transfer sitting in two transactions. Never archive one half; fold them into one with `merge_journals`.
-4. When payments or transfers look paired with the wrong partner, `check_transfer_pairs` shows the right pairing. Show the user what it would pair, and on their confirmation call `repair_transfer_pairs`.
+4. A `DIFFERENT_ACCOUNTS` group is separate transactions on different accounts, or one transfer with one side already categorized. It is not a double booking: never archive one.
+5. When payments or transfers look paired with the wrong partner, `check_transfer_pairs` shows the right pairing. Show the user what it would pair, and on their confirmation call `repair_transfer_pairs`.
 
 Merging and re-pairing replace the transactions involved, and their ids no longer resolve afterwards: confirm first, and read the result before going on.
 
