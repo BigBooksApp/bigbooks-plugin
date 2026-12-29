@@ -248,7 +248,7 @@ def check_group_sizes(body):
             ("folding the two with `merge_journals`", r"\bfold the two into one with `merge_journals`"),
             ("not merging a group of more than two whole", r"\bmore than two\b[^.]*\bdo not merge it whole\b"),
             ("pairing a larger group's accounts with `check_transfer_pairs`, naming both, before step 5",
-             r"\bdo not merge it whole\b.*\beach two of its accounts\b[^.]*`check_transfer_pairs`[^.]*\bnaming both\b"
+             r"\bdo not merge it whole\b.*\beach pair of its accounts\b[^.]*`check_transfer_pairs`[^.]*\bnaming both\b"
              r"[^.]*\bstep 5\b"),
         )),
     ):
@@ -259,14 +259,13 @@ def check_group_sizes(body):
         for what, pattern in expected:
             if not re.search(pattern, items[0], re.I):
                 problem("Clean up duplicates: the list item with %s lacks %s: %r" % (kind, what, items[0]))
-        for item in items:
-            if kind == "BANK_REPORTED" and re.search(r"\bboth\b|\btwo\b(?!\s+or\s+more\b)", item, re.I):
-                problem("Clean up duplicates: a list item with BANK_REPORTED counts exactly two: %r" % item)
     # every line that names the kind, in a list item or not
     for line in body.split("\n"):
         for phrase in ("keep them all", "never merge or archive one"):
             if "BANK_REPORTED" in line and phrase not in line.lower():
                 problem("Clean up duplicates: the line with BANK_REPORTED lacks '%s': %r" % (phrase, line))
+        if "BANK_REPORTED" in line and re.search(r"\bboth\b|\btwo\b(?!\s+or\s+more\b)", line, re.I):
+            problem("Clean up duplicates: the line with BANK_REPORTED counts exactly two: %r" % line)
 
 
 def check_duplicates(skill):
