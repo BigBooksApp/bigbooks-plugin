@@ -241,8 +241,6 @@ def check_group_sizes(body):
     for kind, expected in (
         ("BANK_REPORTED", (
             ("'two or more'", r"\btwo or more\b"),
-            ("'keep them all'", r"\bkeep them all\b"),
-            ("'never merge or archive one'", r"\bnever merge or archive one\b"),
         )),
         ("TRANSFER_HALVES", (
             ("'typically the two sides of one transfer'", r"\btypically the two sides of one transfer\b"),
@@ -264,6 +262,11 @@ def check_group_sizes(body):
         for item in items:
             if kind == "BANK_REPORTED" and re.search(r"\bboth\b|\btwo\b(?!\s+or\s+more\b)", item, re.I):
                 problem("Clean up duplicates: a list item with BANK_REPORTED counts exactly two: %r" % item)
+    # every line that names the kind, in a list item or not
+    for line in body.split("\n"):
+        for phrase in ("keep them all", "never merge or archive one"):
+            if "BANK_REPORTED" in line and phrase not in line.lower():
+                problem("Clean up duplicates: the line with BANK_REPORTED lacks '%s': %r" % (phrase, line))
 
 
 def check_duplicates(skill):
