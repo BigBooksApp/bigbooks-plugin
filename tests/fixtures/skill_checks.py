@@ -189,6 +189,31 @@ def check_reconcile(skill):
         problem("Reconcile an account: no 'never `reconcile_bank_account`'")
 
 
+def check_double_booked(body):
+    """find_duplicate_journals says a DOUBLE_BOOKED group is "probably" one transaction recorded more than once, so the
+    step must say so, and give the checks and the user's confirmation before it names merge_journals."""
+    items = [item for item in list_items(body) if "DOUBLE_BOOKED" in item]
+    if not items:
+        problem("Clean up duplicates: DOUBLE_BOOKED is in no list item")
+        return
+    before, merge, _ = items[0].partition("`merge_journals`")
+    if not merge:
+        problem("Clean up duplicates: the list item with DOUBLE_BOOKED does not name `merge_journals`")
+    if not re.search(r"`DOUBLE_BOOKED` group is probably\b", before):
+        problem("Clean up duplicates: no '`DOUBLE_BOOKED` group is probably' before `merge_journals`: %r" % items[0])
+    for what, pattern in (
+        ("a check of the journals' dates", r"\bcheck\b[^.]*\bdates\b"),
+        ("a check of `entrySources`", r"\bcheck\b[^.]*`entrySources`"),
+        ("regular repeats such as rent as separate transactions to keep",
+         r"\brepeats\b[^.]*\brent\b[^.]*\bseparate transactions\b[^.]*\bkeep\b"),
+        ("equal purchases a few days apart as possibly separate",
+         r"\bequal purchases a few days apart can be separate\b"),
+        ("the user's confirmation", r"\buser confirms\b"),
+    ):
+        if not re.search(pattern, before):
+            problem("Clean up duplicates: the list item with DOUBLE_BOOKED lacks %s before `merge_journals`" % what)
+
+
 def check_duplicates(skill):
     body = section(read(skill), "Clean up duplicates")
     if body is None:
@@ -201,6 +226,7 @@ def check_duplicates(skill):
             problem("Clean up duplicates: the line with BANK_REPORTED lacks 'Keep both': %r" % line)
         if "DIFFERENT_ACCOUNTS" in line and "never archive one" not in line:
             problem("Clean up duplicates: the line with DIFFERENT_ACCOUNTS lacks 'never archive one': %r" % line)
+    check_double_booked(body)
     check = body.find("check_transfer_pairs")
     repair = body.find("repair_transfer_pairs")
     if check < 0 or repair < 0:
