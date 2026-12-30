@@ -14,12 +14,11 @@ get_party_members
 get_pending_entries
 get_statistics
 get_upcoming_bills
-link_bank_transaction
+link_feed_transaction
 list_scenarios
 merge_journals
 plan_debt_payoff
-reconcile_bank_account
-reconcile_investment_account
+reconcile_account
 repair_transfer_pairs
 run_scenario
 save_category_budget

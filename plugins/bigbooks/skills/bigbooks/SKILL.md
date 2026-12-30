@@ -51,18 +51,18 @@ Use `list_scenarios` to see what exists, `compare_scenarios` to set two or more 
 
 ## Reconcile an account
 
-When the user says the books and the bank disagree, or asks why a balance is off, find the account with `search_accounts` and reconcile it. Do not ask the user for a statement. A bank account and a brokerage account are reconciled differently.
+When the user says the books and the bank disagree, or asks why a balance is off, find the account with `search_accounts` and reconcile it with `reconcile_account`. Do not ask the user for a statement. The account's own link decides the result: a bank account and a brokerage account are worked differently.
 
 A bank, card or loan account:
 
-1. `reconcile_bank_account` sets the bank's balance beside the books' and lists what explains the difference.
-2. Read `likelyMatches` first. Each pairs a bank row the books seem to miss with an entry the bank seems not to report: almost always one transaction whose link was lost. On the user's confirmation, link the pair with `link_bank_transaction`. Do not book the row and do not archive the entry.
+1. `reconcile_account` sets the bank's balance beside the books' and lists what explains the difference.
+2. Read `likelyMatches` first. Each pairs a bank row the books seem to miss with an entry the bank seems not to report: almost always one transaction whose link was lost. On the user's confirmation, link the pair with `link_feed_transaction`. Do not book the row and do not archive the entry.
 3. Only then deal with what is left in `missingOnBooks` and `extraOnBooks`, following what the tool's result and description say for each kind. Ask before archiving an entry the bank never reported: it may be a real transaction entered by hand.
 
 A brokerage or retirement account:
 
-1. `reconcile_investment_account`, never `reconcile_bank_account`.
-2. It returns no `likelyMatches`. Before booking any `missingOnBooks` row, check it against `extraOnBooks`: an entry there may already book it. When one does, on the user's confirmation link the two with `link_bank_transaction` instead of booking the row again.
+1. `reconcile_account` on the brokerage account, not on its cash account, which is reconciled through it.
+2. Its result for a brokerage has no `likelyMatches`. Before booking any `missingOnBooks` row, check it against `extraOnBooks`: an entry there may already book it. When one does, on the user's confirmation link the two with `link_feed_transaction` instead of booking the row again.
 3. A difference left over after the transactions agree can be market movement the books have not posted yet; say so instead of booking an adjustment.
 
 ## Clean up duplicates

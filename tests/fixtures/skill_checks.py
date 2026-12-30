@@ -158,7 +158,7 @@ def check_tokens(skill, listed_file, required_file):
     tokens = sorted(set(t for t in backticked(text) if TOOL_TOKEN.match(t)))
     extra = [t for t in tokens if t not in listed]
     if extra:
-        problem("backticked tool-name tokens outside the 28 names of B2: %s" % " ".join(extra))
+        problem("backticked tool-name tokens outside the 27 names of B2: %s" % " ".join(extra))
     missing = [t for t in required if t not in tokens]
     if missing:
         problem("SKILL.md does not name (backticked): %s" % " ".join(missing))
@@ -170,26 +170,23 @@ def check_reconcile(skill):
         return
     if "likelyMatches" not in body:
         problem("Reconcile an account: no likelyMatches")
-    first_inv = body.find("reconcile_investment_account")
-    if first_inv < 0:
-        problem("Reconcile an account: reconcile_investment_account does not appear")
+    if "reconcile_account" not in body:
+        problem("Reconcile an account: reconcile_account does not appear")
+    brokerage = body.find("A brokerage or retirement account:")
+    if brokerage < 0:
+        problem("Reconcile an account: no list for a brokerage or retirement account")
         return
-    bank_links = [m.start() for m in re.finditer("link_bank_transaction", body)]
-    if not bank_links:
-        problem("Reconcile an account: link_bank_transaction does not appear")
-    if not [i for i in bank_links if i < first_inv]:
-        problem("Reconcile an account: link_bank_transaction does not appear before the first reconcile_investment_account")
-    if "link_bank_transaction" not in body[first_inv:]:
-        problem("Reconcile an account: link_bank_transaction does not appear after the first reconcile_investment_account")
-    after = body[first_inv:]
+    before, after = body[:brokerage], body[brokerage:]
+    if "link_feed_transaction" not in before:
+        problem("Reconcile an account: link_feed_transaction does not appear in the bank account's steps")
+    if "link_feed_transaction" not in after:
+        problem("Reconcile an account: link_feed_transaction does not appear in the brokerage account's steps")
     for word in ("missingOnBooks", "extraOnBooks"):
         if word not in after:
-            problem("Reconcile an account: no %s after the first reconcile_investment_account" % word)
-    if not re.search(r"\bIt returns no `likelyMatches`\.", after):
-        problem("Reconcile an account: no 'It returns no `likelyMatches`.' after the first "
-                "reconcile_investment_account")
-    if not re.search(r"\b[Nn]ever `reconcile_bank_account`", body):
-        problem("Reconcile an account: no 'never `reconcile_bank_account`'")
+            problem("Reconcile an account: no %s in the brokerage account's steps" % word)
+    if not re.search(r"\bIts result for a brokerage has no `likelyMatches`\.", after):
+        problem("Reconcile an account: no 'Its result for a brokerage has no `likelyMatches`.' in the brokerage "
+                "account's steps")
 
 
 def check_double_booked(body):
