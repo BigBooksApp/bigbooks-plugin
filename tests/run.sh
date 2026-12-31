@@ -43,7 +43,7 @@ STUB_SESSION_ID="stub-session-5d1c"
 PEM_MARKER='-----BEG''IN'
 JWT_BEARER='Bearer e''y'
 
-# The third spec's B2 (27 names after big-books #816, LC_ALL=C order); the first spec's A.5 had 19 of them.
+# The third spec's B2 (26 names after big-books #816, LC_ALL=C order); the first spec's A.5 had 19 of them.
 REFERENCED_TOOLS="autofill_budgets
 check_transfer_pairs
 compare_scenarios
@@ -57,7 +57,6 @@ get_cash_forecast
 get_income_statement
 get_month_end_projection
 get_party_members
-get_pending_entries
 get_statistics
 get_upcoming_bills
 link_feed_transaction
@@ -1823,9 +1822,9 @@ s3_ac_14() {
     require_files "$REPO" listing/tools-referenced.txt || return
     printf '%s\n' "$REFERENCED_TOOLS" >"$T/expected.txt"
     cmp -s "$T/expected.txt" "$f" ||
-        fail "listing/tools-referenced.txt is not the 27 lines of B2: $(diff "$T/expected.txt" "$f" | head -c 600 | tr '\n' '|')"
+        fail "listing/tools-referenced.txt is not the 26 lines of B2: $(diff "$T/expected.txt" "$f" | head -c 600 | tr '\n' '|')"
     LC_ALL=C sort -u "$f" | cmp -s - "$f" || fail "LC_ALL=C sort -u of listing/tools-referenced.txt differs from the file"
-    [ "$(wc -l <"$f" | tr -d ' ')" = 27 ] || fail "listing/tools-referenced.txt has $(wc -l <"$f" | tr -d ' ') lines, expected 27"
+    [ "$(wc -l <"$f" | tr -d ' ')" = 26 ] || fail "listing/tools-referenced.txt has $(wc -l <"$f" | tr -d ' ') lines, expected 26"
     grep -q "$(printf '\r')" "$f" && fail "listing/tools-referenced.txt contains a carriage return"
 }
 
@@ -2059,7 +2058,7 @@ s3_ac_27() {
     done
     printf '%s\n' "$REFERENCED_TOOLS" >"$T/b2.txt"
     others=$(grep -vxF -f "$T/b2.txt" "$T/published.txt" | tr '\n' ' ')
-    [ -n "$others" ] || fail "the stub publishes no tool outside the 27 names of B2"
+    [ -n "$others" ] || fail "the stub publishes no tool outside the 26 names of B2"
     stop_stub
 }
 
@@ -2210,7 +2209,7 @@ run_test S2-AC-24 "local-marketplace.sh writes the plugins/bigbooks layout" s2_a
 run_test S2-AC-25 "release.sh bumps plugins/bigbooks/.claude-plugin/plugin.json" s2_ac_25
 run_test S2-AC-27 "no forbidden terms or secrets on the new tree" s2_ac_27
 run_test S2-AC-28 "ci.yml: triggers, both validate commands" s2_ac_28
-run_test S3-AC-14 "listing/tools-referenced.txt is the 27 names of B2" s3_ac_14
+run_test S3-AC-14 "listing/tools-referenced.txt is the 26 names of B2" s3_ac_14
 run_test S3-AC-15 "SKILL.md front matter: name, B1 description; at most 300 lines" s3_ac_15
 run_test S3-AC-16 "SKILL.md: the nine headings of B1, no 'What you can do'" s3_ac_16
 run_test S3-AC-17 "SKILL.md: backticked tool names within the 30, the required ones present" s3_ac_17

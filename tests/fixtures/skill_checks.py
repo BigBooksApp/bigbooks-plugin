@@ -158,7 +158,7 @@ def check_tokens(skill, listed_file, required_file):
     tokens = sorted(set(t for t in backticked(text) if TOOL_TOKEN.match(t)))
     extra = [t for t in tokens if t not in listed]
     if extra:
-        problem("backticked tool-name tokens outside the 27 names of B2: %s" % " ".join(extra))
+        problem("backticked tool-name tokens outside the 26 names of B2: %s" % " ".join(extra))
     missing = [t for t in required if t not in tokens]
     if missing:
         problem("SKILL.md does not name (backticked): %s" % " ".join(missing))
@@ -332,6 +332,8 @@ def check_unchanged(skill, base_skill):
         new = section(text, heading)
         # big-books #816 merged get_liability_statistics into get_statistics.
         renamed = old[0].replace("`get_liability_statistics`", "`get_statistics` with `accountType` LIABILITY")
+        # and made get_pending_entries a filter of search_journals.
+        renamed = renamed.replace("`get_pending_entries` for", "`search_journals` with `pendingOnly` true for")
         if new is None or new == old[0] or new == renamed:
             continue
         if heading == "Budget check" and one_added_sentence(old[0], new):

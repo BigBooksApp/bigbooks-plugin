@@ -11,7 +11,6 @@ get_cash_forecast
 get_income_statement
 get_month_end_projection
 get_party_members
-get_pending_entries
 get_statistics
 get_upcoming_bills
 link_feed_transaction

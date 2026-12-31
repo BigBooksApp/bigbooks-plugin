@@ -22,7 +22,7 @@ BigBooks holds the signed-in user's books: accounts, transactions (journals), bu
 
 1. `get_month_end_projection` for where the month is landing.
 2. `get_income_statement` for the month and `get_balance_sheet` as of its end.
-3. `get_pending_entries` for what has not posted yet.
+3. `search_journals` with `pendingOnly` true for what has not posted yet.
 4. `find_unusual_journals` for transactions whose amount is unusual for their category.
 5. `get_upcoming_bills` for what is due next.
 
